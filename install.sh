@@ -11,16 +11,19 @@ chmod +x "$BIN_DIR/worklog"
 
 echo "Installed worklog to $BIN_DIR/worklog"
 
+case "$(basename "${SHELL:-}")" in
+    zsh) RC="$HOME/.zshrc" ;;
+    bash) RC="$HOME/.bashrc" ;;
+    *) RC="" ;;
+esac
+
 case ":$PATH:" in
     *":$BIN_DIR:"*)
         ;;
     *)
-        case "$(basename "${SHELL:-}")" in
-            zsh) RC="$HOME/.zshrc" ;;
-            bash) RC="$HOME/.bashrc" ;;
-            *) RC="" ;;
-        esac
-        if [ -n "$RC" ]; then
+        if [ -n "$RC" ] && [ -f "$RC" ] && grep -qF 'added by worklog installer' "$RC"; then
+            echo "$BIN_DIR is already configured in $RC (restart your shell, or run: source $RC)"
+        elif [ -n "$RC" ]; then
             echo '' >> "$RC"
             echo '# added by worklog installer' >> "$RC"
             echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$RC"
