@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""
+worklog - a tiny CLI time tracker for logging work sessions and
+exporting them in a format you can paste straight into Jira.
+
+No dependencies beyond the Python 3 standard library.
+Data is stored locally in ~/.worklog/worklog.db (SQLite).
+"""
+
+import argparse
+import datetime as dt
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+DB_PATH = Path.home() / ".worklog" / "worklog.db"
+
+
+# --------------------------------------------------------------------------
+# Storage
+# --------------------------------------------------------------------------
+
+def get_conn():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            date TEXT NOT NULL,
+            start_time TEXT NOT NULL,
+            end_time TEXT NOT NULL,
+            duration_minutes INTEGER NOT NULL,
+            description TEXT NOT NULL,
+            ticket TEXT,
+            mr TEXT,
+            created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS current_timer (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            date TEXT NOT NULL,
+            start_time TEXT NOT NULL,
+            description TEXT NOT NULL,
+            ticket TEXT,
+            mr TEXT
+        )
+    """)
+    conn.commit()
+    return conn
+
+
+# --------------------------------------------------------------------------
+# Parsing helpers
+# --------------------------------------------------------------------------
+
+WEEKDAYS = {
+    "mon": 0, "monday": 0, "tue": 1, "tues": 1, "tuesday": 1,
+    "wed": 2, "weds": 2, "wednesday": 2, "thu": 3, "thur": 3, "thurs": 3,
+    "thursday": 3, "fri": 4, "friday": 4, "sat": 5, "saturday": 5,
+    "sun": 6, "sunday": 6,
+}
+
+
+def parse_date(s):
+    """Accepts: YYYY-MM-DD, today, yesterday, tomorrow, a relative offset
+    like -2 or +1 (days from today), or a weekday name like 'mon'/'friday'
+    (the most recent past occurrence, or today if it matches)."""
+    if s is None:
+        return dt.date.today()
+    s = s.strip().lower()
+    today = dt.date.today()
+    if s == "today":
+        return today
+    if s == "yesterday":
+        return today - dt.timedelta(days=1)
+    if s == "tomorrow":
+        return today + dt.timedelta(days=1)
+    # relative offset: -2 (2 days ago), +1 (tomorrow)
+    m = re.match(r'^([+-]\d+)$', s)
+    if m:
+        return today + dt.timedelta(days=int(m.group(1)))
+    # weekday name: most recent occurrence on or before today
+    if s in WEEKDAYS:
+        delta = (today.weekday() - WEEKDAYS[s]) % 7
+        return today - dt.timedelta(days=delta)
+    try:
+        return dt.datetime.strptime(s, "%Y-%m-%d").date()
+    except ValueError:
+        raise SystemExit(
+            f"error: invalid date '{s}'. Try YYYY-MM-DD, today, yesterday, "
+            f"tomorrow, an offset like -2/+1, or a weekday like mon/friday."
+        )
+
+
+def parse_clock(s):
+    """Parse a time-of-day string like '9:00', '09:00', '9am', '930pm', 'now'."""
+    s = s.strip().lower()
+    if s == "now":
+        return dt.datetime.now().time().replace(second=0, microsecond=0)
+    m = re.match(r'^(\d{1,2}):?(\d{2})?\s*(am|pm)?$', s)
+    if not m:
+        raise SystemExit(f"error: invalid time '{s}', expected HH:MM (24h) or e.g. 9:30am")
+    hour = int(m.group(1))
+    minute = int(m.group(2) or 0)
+    ampm = m.group(3)
+    if ampm == "pm" and hour != 12:
+        hour += 12
+    if ampm == "am" and hour == 12:
+        hour = 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise SystemExit(f"error: invalid time '{s}'")
+    return dt.time(hour, minute)
+
+
+def parse_duration(s):
+    """Parse a duration string like '1h30m', '1.5h', '45m', '1:30', '90' (minutes)."""
+    s = s.strip().lower()
+    m = re.match(r'^(?:(\d+(?:\.\d+)?)h)?\s*(?:(\d+)m)?$', s)
+    if m and (m.group(1) or m.group(2)):
+        hours = float(m.group(1) or 0)
+        minutes = int(m.group(2) or 0)
+        return round(hours * 60) + minutes
+    m2 = re.match(r'^(\d+):(\d{2})$', s)
+    if m2:
+        return int(m2.group(1)) * 60 + int(m2.group(2))
+    m3 = re.match(r'^(\d+(?:\.\d+)?)$', s)
+    if m3:
+        return round(float(m3.group(1)))
+    raise SystemExit(f"error: invalid duration '{s}', expected e.g. 1h30m, 1.5h, 45m, 1:30")
+
+
+def format_duration(minutes):
+    minutes = int(round(minutes))
+    h, m = divmod(minutes, 60)
+    if h and m:
+        return f"{h}h {m}m"
+    if h:
+        return f"{h}h"
+    return f"{m}m"
+
+
+def format_time(t):
+    return t.strftime("%H:%M")
+
+
+def week_bounds(anchor=None):
+    anchor = anchor or dt.date.today()
+    monday = anchor - dt.timedelta(days=anchor.weekday())
+    sunday = monday + dt.timedelta(days=6)
+    return monday, sunday
+
+
+# --------------------------------------------------------------------------
+# Shared filtering
+# --------------------------------------------------------------------------
+
+def resolve_range(args, default_today=True):
+    """Return (start_date, end_date) or (None, None) for no date filter."""
+    if getattr(args, "date", None):
+        d = parse_date(args.date)
+        return d, d
+    if getattr(args, "today", False):
+        d = dt.date.today()
+        return d, d
+    if getattr(args, "week", False):
+        return week_bounds()
+    from_date = getattr(args, "from_date", None)
+    to_date = getattr(args, "to_date", None)
+    if from_date or to_date:
+        start = parse_date(from_date) if from_date else dt.date.today()
+        end = parse_date(to_date) if to_date else dt.date.today()
+        return start, end
+    if default_today:
+        d = dt.date.today()
+        return d, d
+    return None, None
+
+
+def add_range_args(sub):
+    sub.add_argument("--today", action="store_true", help="only today's entries")
+    sub.add_argument("--week", action="store_true", help="current week (Mon-Sun)")
+    sub.add_argument("--date", help="a specific day: YYYY-MM-DD, today, yesterday, -2 (days ago), or mon/friday")
+    sub.add_argument("--from-date", help="start of a date range (YYYY-MM-DD)")
+    sub.add_argument("--to-date", help="end of a date range (YYYY-MM-DD)")
+
+
+# --------------------------------------------------------------------------
+# Commands
+# --------------------------------------------------------------------------
+
+def cmd_start(args):
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM current_timer WHERE id = 1").fetchone()
+    if row:
+        raise SystemExit(
+            "error: a timer is already running (\"{}\", started {}). "
+            "Use 'worklog stop' first, or 'worklog set' to update it.".format(row[2], row[1])
+        )
+    now = dt.datetime.now()
+    conn.execute(
+        "INSERT INTO current_timer (id, date, start_time, description, ticket, mr) "
+        "VALUES (1, ?, ?, ?, ?, ?)",
+        (now.date().isoformat(), now.time().strftime("%H:%M:%S"), args.description, args.ticket, args.mr),
+    )
+    conn.commit()
+    print(f"Started \"{args.description}\" at {format_time(now.time())}"
+          + (f" [{args.ticket}]" if args.ticket else ""))
+
+
+def cmd_stop(args):
+    conn = get_conn()
+    row = conn.execute("SELECT date, start_time, description, ticket, mr FROM current_timer WHERE id = 1").fetchone()
+    if not row:
+        raise SystemExit("error: no timer running. Use 'worklog start \"...\"' first, "
+                          "or 'worklog add' to log a session after the fact.")
+    date_s, start_s, description, ticket, mr = row
+    start_dt = dt.datetime.combine(dt.date.fromisoformat(date_s),
+                                    dt.time.fromisoformat(start_s))
+    end_dt = dt.datetime.now()
+    duration_minutes = max(1, round((end_dt - start_dt).total_seconds() / 60))
+
+    description = args.description or description
+    ticket = args.ticket or ticket
+    mr = args.mr or mr
+
+    conn.execute(
+        "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (date_s, start_dt.time().strftime("%H:%M"), end_dt.time().strftime("%H:%M"),
+         duration_minutes, description, ticket, mr, dt.datetime.now().isoformat()),
+    )
+    conn.execute("DELETE FROM current_timer WHERE id = 1")
+    conn.commit()
+    print(f"Logged \"{description}\" - {format_duration(duration_minutes)} "
+          f"({format_time(start_dt.time())}-{format_time(end_dt.time())})"
+          + (f" [{ticket}]" if ticket else "")
+          + (" (no ticket set)" if not ticket else ""))
+
+
+def cmd_set(args):
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM current_timer WHERE id = 1").fetchone()
+    if not row:
+        raise SystemExit("error: no timer running.")
+    updates, values = [], []
+    if args.description:
+        updates.append("description = ?"); values.append(args.description)
+    if args.ticket:
+        updates.append("ticket = ?"); values.append(args.ticket)
+    if args.mr:
+        updates.append("mr = ?"); values.append(args.mr)
+    if not updates:
+        raise SystemExit("error: nothing to update, pass -d/-t/-m")
+    values.append(1)
+    conn.execute(f"UPDATE current_timer SET {', '.join(updates)} WHERE id = ?", values)
+    conn.commit()
+    print("Updated running timer.")
+
+
+def cmd_status(args):
+    conn = get_conn()
+    row = conn.execute("SELECT date, start_time, description, ticket, mr FROM current_timer WHERE id = 1").fetchone()
+    if not row:
+        print("No timer running.")
+        return
+    date_s, start_s, description, ticket, mr = row
+    start_dt = dt.datetime.combine(dt.date.fromisoformat(date_s), dt.time.fromisoformat(start_s))
+    elapsed = round((dt.datetime.now() - start_dt).total_seconds() / 60)
+    print(f"Running: \"{description}\"")
+    print(f"  started  {format_time(start_dt.time())} ({format_duration(elapsed)} ago)")
+    if ticket:
+        print(f"  ticket   {ticket}")
+    if mr:
+        print(f"  mr       {mr}")
+
+
+def cmd_add(args):
+    date = parse_date(args.date)
+    from_t = parse_clock(args.from_)
+
+    if args.duration:
+        duration = parse_duration(args.duration)
+        end_dt = dt.datetime.combine(date, from_t) + dt.timedelta(minutes=duration)
+        to_t = end_dt.time()
+    elif args.to:
+        to_t = parse_clock(args.to)
+        start_dt = dt.datetime.combine(date, from_t)
+        end_dt = dt.datetime.combine(date, to_t)
+        if end_dt <= start_dt:
+            end_dt += dt.timedelta(days=1)
+        duration = round((end_dt - start_dt).total_seconds() / 60)
+    else:
+        raise SystemExit("error: provide either --duration or --to")
+
+    conn = get_conn()
+    conn.execute(
+        "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (date.isoformat(), format_time(from_t), format_time(to_t), duration,
+         args.description, args.ticket, args.mr, dt.datetime.now().isoformat()),
+    )
+    conn.commit()
+    print(f"Logged \"{args.description}\" - {format_duration(duration)} "
+          f"({format_time(from_t)}-{format_time(to_t)}, {date.isoformat()})"
+          + (f" [{args.ticket}]" if args.ticket else ""))
+
+
+def _fetch_entries(conn, start_date, end_date, ticket=None):
+    query = "SELECT id, date, start_time, end_time, duration_minutes, description, ticket, mr FROM entries WHERE 1=1"
+    params = []
+    if start_date:
+        query += " AND date >= ?"; params.append(start_date.isoformat())
+    if end_date:
+        query += " AND date <= ?"; params.append(end_date.isoformat())
+    if ticket:
+        query += " AND ticket = ?"; params.append(ticket)
+    query += " ORDER BY date, start_time"
+    return conn.execute(query, params).fetchall()
+
+
+def cmd_list(args):
+    start, end = resolve_range(args, default_today=True)
+    conn = get_conn()
+    rows = _fetch_entries(conn, start, end, args.ticket)
+    if not rows:
+        print("No entries found.")
+        return
+
+    label = f"{start}" if start == end else f"{start} .. {end}"
+    print(f"Entries for {label}:\n")
+    print(f"{'ID':>4}  {'DATE':10}  {'TIME':11}  {'DUR':>7}  {'TICKET':10}  DESCRIPTION")
+    total = 0
+    for id_, date_s, start_s, end_s, dur, desc, ticket, mr in rows:
+        total += dur
+        ticket_disp = ticket or "-"
+        mr_flag = " [MR]" if mr else ""
+        print(f"{id_:>4}  {date_s:10}  {start_s}-{end_s}  {format_duration(dur):>7}  "
+              f"{ticket_disp:10}  {desc}{mr_flag}")
+    print(f"\nTotal: {format_duration(total)} across {len(rows)} entr{'y' if len(rows)==1 else 'ies'}")
+
+
+def cmd_edit(args):
+    conn = get_conn()
+    row = conn.execute("SELECT date, start_time, end_time, duration_minutes, description, ticket, mr "
+                        "FROM entries WHERE id = ?", (args.id,)).fetchone()
+    if not row:
+        raise SystemExit(f"error: no entry with id {args.id}")
+    date_s, start_s, end_s, dur, desc, ticket, mr = row
+    date = parse_date(args.date) if args.date else dt.date.fromisoformat(date_s)
+    from_t = parse_clock(args.from_) if args.from_ else dt.time.fromisoformat(start_s)
+
+    if args.duration:
+        duration = parse_duration(args.duration)
+        end_dt = dt.datetime.combine(date, from_t) + dt.timedelta(minutes=duration)
+        to_t = end_dt.time()
+    elif args.to:
+        to_t = parse_clock(args.to)
+        start_dt = dt.datetime.combine(date, from_t)
+        end_dt = dt.datetime.combine(date, to_t)
+        if end_dt <= start_dt:
+            end_dt += dt.timedelta(days=1)
+        duration = round((end_dt - start_dt).total_seconds() / 60)
+    else:
+        to_t = dt.time.fromisoformat(end_s)
+        duration = dur
+
+    description = args.description or desc
+    ticket = args.ticket if args.ticket is not None else ticket
+    mr = args.mr if args.mr is not None else mr
+
+    conn.execute(
+        "UPDATE entries SET date=?, start_time=?, end_time=?, duration_minutes=?, description=?, ticket=?, mr=? "
+        "WHERE id=?",
+        (date.isoformat(), format_time(from_t), format_time(to_t), duration, description, ticket, mr, args.id),
+    )
+    conn.commit()
+    print(f"Updated entry {args.id}.")
+
+
+def cmd_rm(args):
+    conn = get_conn()
+    cur = conn.execute("DELETE FROM entries WHERE id = ?", (args.id,))
+    conn.commit()
+    if cur.rowcount == 0:
+        raise SystemExit(f"error: no entry with id {args.id}")
+    print(f"Deleted entry {args.id}.")
+
+
+def cmd_jira(args):
+    start, end = resolve_range(args, default_today=True)
+    conn = get_conn()
+    rows = _fetch_entries(conn, start, end, args.ticket)
+    if not rows:
+        print("No entries found for this range.")
+        return
+
+    label = f"{start}" if start == end else f"{start} .. {end}"
+
+    if args.format == "csv":
+        print("date,ticket,duration_hours,description,mr")
+        for id_, date_s, start_s, end_s, dur, desc, ticket, mr in rows:
+            hours = round(dur / 60, 2)
+            desc_csv = desc.replace('"', '""')
+            print(f'{date_s},{ticket or ""},{hours},"{desc_csv}",{mr or ""}')
+        return
+
+    print(f"# Jira worklog export for {label}\n")
+
+    grouped = {}
+    unticketed = []
+    for id_, date_s, start_s, end_s, dur, desc, ticket, mr in rows:
+        if ticket:
+            grouped.setdefault(ticket, []).append((date_s, dur, desc, mr))
+        else:
+            unticketed.append((date_s, dur, desc, mr))
+
+    grand_total = 0
+    for ticket in sorted(grouped):
+        entries = grouped[ticket]
+        ticket_total = sum(e[1] for e in entries)
+        grand_total += ticket_total
+        print(f"{ticket}  (total {format_duration(ticket_total)})")
+        for date_s, dur, desc, mr in entries:
+            line = f"  {date_s}  {format_duration(dur):>7}  {desc}"
+            if mr:
+                line += f"  ({mr})"
+            print(line)
+        print()
+
+    if unticketed:
+        ut_total = sum(e[1] for e in unticketed)
+        grand_total += ut_total
+        print(f"⚠ NO TICKET  (total {format_duration(ut_total)})")
+        for date_s, dur, desc, mr in unticketed:
+            line = f"  {date_s}  {format_duration(dur):>7}  {desc}"
+            if mr:
+                line += f"  ({mr})"
+            print(line)
+        print()
+
+    print(f"Grand total: {format_duration(grand_total)}")
+
+
+# --------------------------------------------------------------------------
+# CLI wiring
+# --------------------------------------------------------------------------
+
+def build_parser():
+    p = argparse.ArgumentParser(prog="worklog", description="Quick work-hour logger, exportable to Jira.")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("start", help="start a timer for a task")
+    s.add_argument("description")
+    s.add_argument("-t", "--ticket")
+    s.add_argument("-m", "--mr")
+    s.set_defaults(func=cmd_start)
+
+    s = sub.add_parser("stop", help="stop the running timer and save the entry")
+    s.add_argument("-d", "--description", help="override description")
+    s.add_argument("-t", "--ticket", help="set/override ticket")
+    s.add_argument("-m", "--mr", help="set/override MR link")
+    s.set_defaults(func=cmd_stop)
+
+    s = sub.add_parser("set", help="update the running timer without stopping it")
+    s.add_argument("-d", "--description")
+    s.add_argument("-t", "--ticket")
+    s.add_argument("-m", "--mr")
+    s.set_defaults(func=cmd_set)
+
+    s = sub.add_parser("status", help="show the running timer, if any")
+    s.set_defaults(func=cmd_status)
+
+    s = sub.add_parser("add", help="log a session after the fact")
+    s.add_argument("description")
+    s.add_argument("-f", "--from", dest="from_", required=True, help="start time, e.g. 09:00")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--to", help="end time, e.g. 10:30")
+    g.add_argument("-D", "--duration", help="duration, e.g. 1h30m")
+    s.add_argument("--date", help="day to log against; defaults to today. "
+                                  "e.g. yesterday, -2, mon, 2026-07-10")
+    s.add_argument("-t", "--ticket")
+    s.add_argument("-m", "--mr")
+    s.set_defaults(func=cmd_add)
+
+    s = sub.add_parser("list", help="list logged entries")
+    add_range_args(s)
+    s.add_argument("--ticket", help="filter by ticket")
+    s.set_defaults(func=cmd_list)
+
+    s = sub.add_parser("edit", help="edit an entry by id")
+    s.add_argument("id", type=int)
+    s.add_argument("-d", "--description")
+    s.add_argument("-f", "--from", dest="from_")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--to")
+    g.add_argument("-D", "--duration")
+    s.add_argument("--date")
+    s.add_argument("-t", "--ticket")
+    s.add_argument("-m", "--mr")
+    s.set_defaults(func=cmd_edit)
+
+    s = sub.add_parser("rm", help="delete an entry by id")
+    s.add_argument("id", type=int)
+    s.set_defaults(func=cmd_rm)
+
+    s = sub.add_parser("jira", help="print entries formatted for pasting into Jira")
+    add_range_args(s)
+    s.add_argument("--ticket", help="filter by ticket")
+    s.add_argument("--format", choices=["text", "csv"], default="text")
+    s.set_defaults(func=cmd_jira)
+
+    return p
+
+
+def main():
+    parser = build_parser()
+    args = parser.parse_args()
+    try:
+        args.func(args)
+    except sqlite3.Error as e:
+        raise SystemExit(f"error: database problem: {e}")
+
+
+if __name__ == "__main__":
+    main()
