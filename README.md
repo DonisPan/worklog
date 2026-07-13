@@ -9,25 +9,23 @@ and macOS) and a SQLite file in `~/.worklog/worklog.db`.
 
 ## Install
 
-**Debian:**
+```bash
+git clone <this repo>
+cd worklog
+./install.sh
+```
+
+This copies `worklog` to `~/.local/bin` and adds it to your `PATH` (in
+`~/.zshrc` or `~/.bashrc`, whichever matches your shell) if it isn't
+already there. Restart your shell, or `source` the rc file it mentions,
+then check it works: `worklog --help`
+
+Prefer to do it by hand? It's just one file:
 ```bash
 mkdir -p ~/.local/bin
 cp worklog ~/.local/bin/worklog
 chmod +x ~/.local/bin/worklog
-# make sure ~/.local/bin is on PATH (add to ~/.bashrc if not):
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
 ```
-
-**macOS:**
-```bash
-mkdir -p ~/.local/bin
-cp worklog ~/.local/bin/worklog
-chmod +x ~/.local/bin/worklog
-# zsh is the default shell on modern macOS:
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
-```
-
-Check it works: `worklog --help`
 
 ## Two ways to log a session
 

@@ -6,8 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `worklog` is a single-file CLI time tracker (Python 3 stdlib only — no
 dependencies, no build step, no package manifest). All code lives in the
-`worklog` script at the repo root; it is meant to be copied directly to
-`~/.local/bin/worklog` and run.
+`worklog` script at the repo root; `install.sh` copies it to
+`~/.local/bin/worklog` and ensures that's on `PATH`.
 
 ## Running / testing
 
