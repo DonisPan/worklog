@@ -252,7 +252,7 @@ def cmd_set(args):
     if args.mr:
         updates.append("mr = ?"); values.append(args.mr)
     if not updates:
-        raise SystemExit("error: nothing to update, pass -d/-t/-m")
+        raise SystemExit("error: nothing to update, pass --description/-tc/-m")
     values.append(1)
     conn.execute(f"UPDATE current_timer SET {', '.join(updates)} WHERE id = ?", values)
     conn.commit()
@@ -453,19 +453,19 @@ def build_parser():
 
     s = sub.add_parser("start", help="start a timer for a task")
     s.add_argument("description")
-    s.add_argument("-t", "--ticket")
+    s.add_argument("-tc", "--ticket")
     s.add_argument("-m", "--mr")
     s.set_defaults(func=cmd_start)
 
     s = sub.add_parser("stop", help="stop the running timer and save the entry")
-    s.add_argument("-d", "--description", help="override description")
-    s.add_argument("-t", "--ticket", help="set/override ticket")
+    s.add_argument("--description", help="override description")
+    s.add_argument("-tc", "--ticket", help="set/override ticket")
     s.add_argument("-m", "--mr", help="set/override MR link")
     s.set_defaults(func=cmd_stop)
 
     s = sub.add_parser("set", help="update the running timer without stopping it")
-    s.add_argument("-d", "--description")
-    s.add_argument("-t", "--ticket")
+    s.add_argument("--description")
+    s.add_argument("-tc", "--ticket")
     s.add_argument("-m", "--mr")
     s.set_defaults(func=cmd_set)
 
@@ -476,11 +476,11 @@ def build_parser():
     s.add_argument("description")
     s.add_argument("-f", "--from", dest="from_", required=True, help="start time, e.g. 09:00")
     g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument("--to", help="end time, e.g. 10:30")
-    g.add_argument("-D", "--duration", help="duration, e.g. 1h30m")
+    g.add_argument("-t", "--to", help="end time, e.g. 10:30")
+    g.add_argument("-d", "--duration", help="duration, e.g. 1h30m")
     s.add_argument("--date", help="day to log against; defaults to today. "
                                   "e.g. yesterday, -2, mon, 2026-07-10")
-    s.add_argument("-t", "--ticket")
+    s.add_argument("-tc", "--ticket")
     s.add_argument("-m", "--mr")
     s.set_defaults(func=cmd_add)
 
@@ -491,13 +491,13 @@ def build_parser():
 
     s = sub.add_parser("edit", help="edit an entry by id")
     s.add_argument("id", type=int)
-    s.add_argument("-d", "--description")
+    s.add_argument("--description")
     s.add_argument("-f", "--from", dest="from_")
     g = s.add_mutually_exclusive_group()
-    g.add_argument("--to")
-    g.add_argument("-D", "--duration")
+    g.add_argument("-t", "--to")
+    g.add_argument("-d", "--duration")
     s.add_argument("--date")
-    s.add_argument("-t", "--ticket")
+    s.add_argument("-tc", "--ticket")
     s.add_argument("-m", "--mr")
     s.set_defaults(func=cmd_edit)
 

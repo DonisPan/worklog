@@ -31,26 +31,26 @@ chmod +x ~/.local/bin/worklog
 
 **1. Timer, when you remember to start it:**
 ```bash
-worklog start "Fixing login redirect bug" -t PROJ-123
+worklog start "Fixing login redirect bug" -tc PROJ-123
 # ... work ...
 worklog stop
 ```
 You can attach the ticket/MR later instead of up front:
 ```bash
 worklog start "Investigating flaky test"
-worklog set -t PROJ-200 -m https://github.com/org/repo/pull/50   # anytime while running
+worklog set -tc PROJ-200 -m https://github.com/org/repo/pull/50   # anytime while running
 worklog stop
 ```
 `worklog status` shows what's currently running and for how long.
 
 **2. Retroactive, when you forgot (the normal case):**
 ```bash
-worklog add "Fixed login redirect bug" -f 09:00 -D 1h30m -t PROJ-123
-worklog add "Code review PR #45" -f 10:30 --to 11:15 -t PROJ-124 -m https://github.com/org/repo/pull/45
-worklog add "Standup + unplanned support" -f 11:15 -D 20m
+worklog add "Fixed login redirect bug" -f 09:00 -d 1h30m -tc PROJ-123
+worklog add "Code review PR #45" -f 10:30 -t 11:15 -tc PROJ-124 -m https://github.com/org/repo/pull/45
+worklog add "Standup + unplanned support" -f 11:15 -d 20m
 ```
-`-f/--from` is a clock time (`09:00`, `9:30am`). Give either `-D/--duration`
-(`1h30m`, `1.5h`, `45m`, `1:30`) or `--to` (another clock time).
+`-f/--from` is a clock time (`09:00`, `9:30am`). Give either `-d/--duration`
+(`1h30m`, `1.5h`, `45m`, `1:30`) or `-t/--to` (another clock time).
 
 ### Logging different days
 
@@ -65,8 +65,8 @@ have to type a full date when backfilling:
 | `2026-07-10` | an explicit date |
 
 ```bash
-worklog add "Sprint planning" -f 10:00 -D 1h -t PROJ-5 --date mon
-worklog add "Prod incident"   -f 15:00 --to 17:30 -t PROJ-9 --date -2
+worklog add "Sprint planning" -f 10:00 -d 1h -tc PROJ-5 --date mon
+worklog add "Prod incident"   -f 15:00 -t 17:30 -tc PROJ-9 --date -2
 ```
 
 The same shortcuts work anywhere `--date` appears, including `list` and
@@ -79,7 +79,7 @@ worklog list --today
 worklog list --week
 worklog list --from-date 2026-07-01 --to-date 2026-07-13 --ticket PROJ-123
 
-worklog edit 4 -t PROJ-999          # fix the ticket on entry 4
+worklog edit 4 -tc PROJ-999          # fix the ticket on entry 4
 worklog rm 4                        # delete entry 4
 ```
 
@@ -117,11 +117,11 @@ comment). If you'd rather pipe it somewhere else, `--format csv` gives you
 
 | Command | Purpose |
 |---|---|
-| `worklog start "desc" [-t TICKET] [-m MR]` | start a timer |
-| `worklog stop [-d DESC] [-t TICKET] [-m MR]` | stop it, save the entry |
-| `worklog set [-d DESC] [-t TICKET] [-m MR]` | edit the running timer without stopping it |
+| `worklog start "desc" [-tc TICKET] [-m MR]` | start a timer |
+| `worklog stop [--description DESC] [-tc TICKET] [-m MR]` | stop it, save the entry |
+| `worklog set [--description DESC] [-tc TICKET] [-m MR]` | edit the running timer without stopping it |
 | `worklog status` | show the running timer |
-| `worklog add "desc" -f TIME (-D DURATION \| --to TIME) [--date DATE] [-t TICKET] [-m MR]` | log a past session |
+| `worklog add "desc" -f TIME (-d DURATION \| -t TIME) [--date DATE] [-tc TICKET] [-m MR]` | log a past session |
 | `worklog list [--today\|--week\|--date D\|--from-date D --to-date D] [--ticket T]` | list entries |
 | `worklog edit ID [...]` | edit an entry |
 | `worklog rm ID` | delete an entry |
