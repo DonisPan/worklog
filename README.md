@@ -113,6 +113,26 @@ Copy each ticket's lines into Jira's "Log work" dialog (date + time spent +
 comment). If you'd rather pipe it somewhere else, `--format csv` gives you
 `date,ticket,duration_hours,description,mr`.
 
+## Dashboard
+
+For a live, at-a-glance view instead of one-shot commands:
+
+```bash
+worklog dashboard
+```
+
+An interactive, full-screen view (built on the stdlib `curses` module —
+still no dependencies) showing the running timer with a live elapsed
+time, and a table of today's or this week's entries with a running
+total. Entries with no ticket attached are highlighted so you don't
+forget them.
+
+| Key | Action |
+|---|---|
+| `t` | show today's entries |
+| `w` | show this week's entries |
+| `q` / `Esc` | quit |
+
 ## All commands
 
 | Command | Purpose |
@@ -126,5 +146,6 @@ comment). If you'd rather pipe it somewhere else, `--format csv` gives you
 | `worklog edit ID [...]` | edit an entry |
 | `worklog rm ID` | delete an entry |
 | `worklog jira [--today\|--week\|...] [--ticket T] [--format text\|csv]` | export for Jira |
+| `worklog dashboard` | interactive live view of the timer + entries |
 
 Every subcommand also takes `-h` for its own help, e.g. `worklog add -h`.

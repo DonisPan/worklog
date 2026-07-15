@@ -444,6 +444,132 @@ def cmd_jira(args):
 
 
 # --------------------------------------------------------------------------
+# Dashboard (interactive TUI)
+# --------------------------------------------------------------------------
+
+def cmd_dashboard(args):
+    try:
+        import curses
+    except ImportError:
+        raise SystemExit("error: the dashboard needs the 'curses' module, "
+                          "which isn't available on this platform.")
+    try:
+        curses.wrapper(_dashboard_main)
+    except KeyboardInterrupt:
+        pass
+
+
+def _dashboard_main(stdscr):
+    import curses
+
+    curses.curs_set(0)
+    stdscr.nodelay(True)
+    stdscr.timeout(500)
+
+    has_color = curses.has_colors()
+    if has_color:
+        curses.start_color()
+        curses.use_default_colors()
+        curses.init_pair(1, curses.COLOR_GREEN, -1)   # running timer
+        curses.init_pair(2, curses.COLOR_YELLOW, -1)  # ticket
+        curses.init_pair(3, curses.COLOR_CYAN, -1)     # section headers
+        curses.init_pair(4, curses.COLOR_RED, -1)      # no-ticket warning
+        curses.init_pair(5, curses.COLOR_BLACK, curses.COLOR_CYAN)  # title/footer bars
+
+    def pair(n):
+        return curses.color_pair(n) if has_color else 0
+
+    mode = "today"
+    while True:
+        conn = get_conn()
+        try:
+            _dashboard_draw(stdscr, conn, mode, pair)
+        finally:
+            conn.close()
+
+        ch = stdscr.getch()
+        if ch in (ord('q'), ord('Q'), 27):
+            break
+        elif ch in (ord('t'), ord('T')):
+            mode = "today"
+        elif ch in (ord('w'), ord('W')):
+            mode = "week"
+
+
+def _safe_addstr(stdscr, y, x, text, attr=0):
+    h, w = stdscr.getmaxyx()
+    if y < 0 or y >= h or x >= w:
+        return
+    try:
+        stdscr.addstr(y, x, text[:max(0, w - x - 1)], attr)
+    except curses.error:
+        pass
+
+
+def _dashboard_draw(stdscr, conn, mode, pair):
+    import curses
+
+    stdscr.erase()
+    h, w = stdscr.getmaxyx()
+
+    _safe_addstr(stdscr, 0, 0, " worklog dashboard ".center(w), pair(5) | curses.A_BOLD)
+
+    y = 2
+    row = conn.execute(
+        "SELECT date, start_time, description, ticket, mr FROM current_timer WHERE id = 1"
+    ).fetchone()
+    if row:
+        date_s, start_s, description, ticket, mr = row
+        start_dt = dt.datetime.combine(dt.date.fromisoformat(date_s), dt.time.fromisoformat(start_s))
+        elapsed = round((dt.datetime.now() - start_dt).total_seconds() / 60)
+        _safe_addstr(stdscr, y, 0, f'● Running: "{description}"', pair(1) | curses.A_BOLD)
+        y += 1
+        _safe_addstr(stdscr, y, 2, f"started {format_time(start_dt.time())} ({format_duration(elapsed)} ago)")
+        y += 1
+        if ticket:
+            _safe_addstr(stdscr, y, 2, f"ticket  {ticket}", pair(2))
+            y += 1
+    else:
+        _safe_addstr(stdscr, y, 0, "No timer running.", curses.A_DIM)
+        y += 1
+    y += 1
+
+    if mode == "today":
+        start = end = dt.date.today()
+    else:
+        start, end = week_bounds()
+    label = f"{start}" if start == end else f"{start} .. {end}"
+    _safe_addstr(stdscr, y, 0, f"Entries ({mode}): {label}", pair(3) | curses.A_BOLD)
+    y += 1
+
+    rows = _fetch_entries(conn, start, end)
+    header = f"{'TIME':11}  {'DUR':>7}  {'TICKET':10}  DESCRIPTION"
+    _safe_addstr(stdscr, y, 0, header, curses.A_UNDERLINE)
+    y += 1
+
+    total = 0
+    for id_, date_s, start_s, end_s, dur, desc, ticket, mr in rows:
+        if y >= h - 2:
+            break
+        total += dur
+        ticket_disp = ticket or "-"
+        line = f"{start_s}-{end_s}  {format_duration(dur):>7}  {ticket_disp:10}  {desc}"
+        attr = pair(4) if not ticket else 0
+        _safe_addstr(stdscr, y, 0, line, attr)
+        y += 1
+
+    if rows:
+        y += 1
+        _safe_addstr(stdscr, y, 0, f"Total: {format_duration(total)} across {len(rows)} entries", curses.A_BOLD)
+    elif y < h - 1:
+        _safe_addstr(stdscr, y, 0, "No entries.", curses.A_DIM)
+
+    footer = " [t] today   [w] week   [q] quit "
+    _safe_addstr(stdscr, h - 1, 0, footer.center(w), pair(5))
+    stdscr.refresh()
+
+
+# --------------------------------------------------------------------------
 # CLI wiring
 # --------------------------------------------------------------------------
 
@@ -510,6 +636,9 @@ def build_parser():
     s.add_argument("--ticket", help="filter by ticket")
     s.add_argument("--format", choices=["text", "csv"], default="text")
     s.set_defaults(func=cmd_jira)
+
+    s = sub.add_parser("dashboard", help="interactive live view of the running timer and today's/week's entries")
+    s.set_defaults(func=cmd_dashboard)
 
     return p
 
