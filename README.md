@@ -144,7 +144,7 @@ is always shown in the footer at the bottom of the screen:
 | `s` | start a timer (prompts for description, then ticket) |
 | `x` | stop the running timer and save it as an entry |
 | `a` | log an entry for today (prompts for description, from, duration/to, ticket) |
-| `p` | log an entry for a past day — prompts for a date as day/month (e.g. `13/07`), then the same as `a` |
+| `p` | log an entry for a past day — prompts for a date as MM-DD (e.g. `07-13`), then the same as `a` |
 | `d` | delete one or more entries by ID — space-separated, e.g. `3 4 6` (the ID column is shown in the table) |
 | `D` | delete entries in a date range you type in — blank "from" defaults to the first logged day, blank "to" defaults to the last, after typing `yes` to confirm |
 | `t` | show today's entries |
@@ -155,10 +155,12 @@ is always shown in the footer at the bottom of the screen:
 Ticket is always optional when prompted — leave it blank and press Enter
 to skip it. The "from" time is also optional on `a`/`p` — leave it blank
 to continue from the end of the last entry logged on that day, same as
-`worklog add` without `-f`. `p` only takes day/month (no year): it
-assumes the current year, rolling back to last year if that date hasn't
-happened yet this year — handy for logging a day from last December in
-January.
+`worklog add` without `-f`. `p` only takes MM-DD (no year, matching
+YYYY-MM-DD with the year dropped): it assumes the current year, rolling
+back to last year if that date hasn't happened yet this year — handy
+for logging a day from last December in January. Every date displayed
+or typed elsewhere in the app (`--date`, `list`, `jira`, the `D` range
+prompts, etc.) uses the full `YYYY-MM-DD` form.
 
 ## All commands
 

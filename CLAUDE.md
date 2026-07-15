@@ -52,10 +52,12 @@ sections separated by `# ---` banner comments:
    `parse_day_month`, plus `format_duration`/`format_time`/`week_bounds`/
    `month_bounds`. These implement all the flexible input formats described
    in the README (relative dates like `-2`, weekday names, `9:30am`,
-   `1h30m`, day/month like `13/07`, etc.) and are the most fiddly/regex-heavy
+   `1h30m`, month-day like `07-13`, etc.) and are the most fiddly/regex-heavy
    part of the codebase. `parse_day_month` has no year — it assumes the
    current year and rolls back one if that date hasn't happened yet this
    year, since it's only used for logging *past* days (dashboard `p`).
+   Every date elsewhere is `YYYY-MM-DD`, displayed and typed; `parse_day_month`
+   drops the year but keeps the same `MM-DD` field ordering, not `DD-MM`.
 3. **Shared filtering** (`resolve_range`, `add_range_args`) — the common
    `--today`/`--week`/`--date`/`--from-date`/`--to-date` logic shared by
    the `list` and `jira` subcommands, so date-range handling only needs to

@@ -164,14 +164,15 @@ def month_bounds(anchor=None):
 
 
 def parse_day_month(s):
-    """Parse a day/month string like '13/07', '13-07', or '13.07' (no year).
-    Assumes the current year, rolling back one year if that would be in
-    the future (since this is meant for logging past days)."""
+    """Parse a month-day string like '07-13' (no year, MM-DD to match the
+    YYYY-MM-DD ordering used everywhere else). Assumes the current year,
+    rolling back one year if that would be in the future (since this is
+    meant for logging past days)."""
     s = s.strip()
-    m = re.match(r'^(\d{1,2})[/\-.](\d{1,2})$', s)
+    m = re.match(r'^(\d{1,2})-(\d{1,2})$', s)
     if not m:
-        raise SystemExit(f"error: invalid date '{s}', expected day/month like 13/07")
-    day, month = int(m.group(1)), int(m.group(2))
+        raise SystemExit(f"error: invalid date '{s}', expected MM-DD like 07-13")
+    month, day = int(m.group(1)), int(m.group(2))
     today = dt.date.today()
     try:
         d = dt.date(today.year, month, day)
@@ -749,7 +750,7 @@ def _dashboard_log(stdscr, conn, pair, date):
 
 
 def _dashboard_log_past(stdscr, conn, pair):
-    date_s = _prompt(stdscr, "Date to log, day/month e.g. 13/07: ")
+    date_s = _prompt(stdscr, "Date to log, MM-DD e.g. 07-13: ")
     if not date_s:
         return "Log cancelled (no date).", pair(4)
     try:
