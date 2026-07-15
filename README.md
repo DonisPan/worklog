@@ -86,6 +86,7 @@ The same shortcuts work anywhere `--date` appears, including `list` and
 ```bash
 worklog list --today
 worklog list --week
+worklog list --month
 worklog list --from-date 2026-07-01 --to-date 2026-07-13 --ticket PROJ-123
 
 worklog edit 4 -tc PROJ-999          # fix the ticket on entry 4
@@ -141,9 +142,9 @@ is always shown in the footer at the bottom of the screen:
 
 | Key | Action |
 |---|---|
-| `s` | start a timer (prompts for description, then ticket) |
+| `s` | start a timer (prompts for description, then ticket, then MR link) |
 | `x` | stop the running timer and save it as an entry |
-| `a` | log an entry for today (prompts for description, from, duration/to, ticket) |
+| `a` | log an entry for today (prompts for description, from, duration/to, ticket, MR link) |
 | `p` | log an entry for a past day — prompts for a date as MM-DD (e.g. `07-13`), then the same as `a` |
 | `d` | delete one or more entries by ID — space-separated, e.g. `3 4 6` (the ID column is shown in the table) |
 | `D` | delete entries in a date range you type in — blank "from" defaults to the first logged day, blank "to" defaults to the last, after typing `yes` to confirm |
@@ -152,8 +153,9 @@ is always shown in the footer at the bottom of the screen:
 | `m` | show this month's entries, broken out by day |
 | `q` / `Esc` | quit |
 
-Ticket is always optional when prompted — leave it blank and press Enter
-to skip it. The "from" time is also optional on `a`/`p` — leave it blank
+Ticket and MR link are always optional when prompted — leave either
+blank and press Enter to skip it. The "from" time is also optional on
+`a`/`p` — leave it blank
 to continue from the end of the last entry logged on that day, same as
 `worklog add` without `-f`. `p` only takes MM-DD (no year, matching
 YYYY-MM-DD with the year dropped): it assumes the current year, rolling
@@ -171,10 +173,10 @@ prompts, etc.) uses the full `YYYY-MM-DD` form.
 | `worklog set [--description DESC] [-tc TICKET] [-m MR]` | edit the running timer without stopping it |
 | `worklog status` | show the running timer |
 | `worklog add "desc" [-f TIME] (-d DURATION \| -t TIME) [--date DATE] [-tc TICKET] [-m MR]` | log a past session; omit `-f` to continue from the last entry that day |
-| `worklog list [--today\|--week\|--date D\|--from-date D --to-date D] [--ticket T]` | list entries |
+| `worklog list [--today\|--week\|--month\|--date D\|--from-date D --to-date D] [--ticket T]` | list entries |
 | `worklog edit ID [...]` | edit an entry |
 | `worklog rm ID` | delete an entry |
-| `worklog jira [--today\|--week\|...] [--ticket T] [--format text\|csv]` | export for Jira |
+| `worklog jira [--today\|--week\|--month\|...] [--ticket T] [--format text\|csv]` | export for Jira |
 | `worklog dashboard` | interactive live view of the timer + entries |
 
 Every subcommand also takes `-h` for its own help, e.g. `worklog add -h`.

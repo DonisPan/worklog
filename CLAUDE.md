@@ -59,9 +59,9 @@ sections separated by `# ---` banner comments:
    Every date elsewhere is `YYYY-MM-DD`, displayed and typed; `parse_day_month`
    drops the year but keeps the same `MM-DD` field ordering, not `DD-MM`.
 3. **Shared filtering** (`resolve_range`, `add_range_args`) — the common
-   `--today`/`--week`/`--date`/`--from-date`/`--to-date` logic shared by
-   the `list` and `jira` subcommands, so date-range handling only needs to
-   be written once.
+   `--today`/`--week`/`--month`/`--date`/`--from-date`/`--to-date` logic
+   shared by the `list` and `jira` subcommands, so date-range handling only
+   needs to be written once.
 4. **Commands** (`cmd_*` functions) — one function per subcommand
    (`start`, `stop`, `set`, `status`, `add`, `list`, `edit`, `rm`, `jira`),
    each doing its own DB access directly (no ORM/repository layer).
