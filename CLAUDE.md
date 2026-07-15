@@ -67,18 +67,19 @@ sections separated by `# ---` banner comments:
    each doing its own DB access directly (no ORM/repository layer).
 5. **Dashboard** (`cmd_dashboard`, `_dashboard_main`, `_dashboard_draw`,
    `_dashboard_start`/`_dashboard_stop`/`_dashboard_log`/`_dashboard_log_past`/
-   `_dashboard_delete_entries`/`_dashboard_delete_range`, `_prompt`,
-   `_mode_range`, `_entries_date_bounds`, `_safe_addstr`) — a full-screen
-   `curses`-based live view (stdlib only, still zero dependencies) that can
-   also log and delete work interactively. `_dashboard_main` owns the event
-   loop (poll DB, redraw, read a key, dispatch, repeat) and tracks the
-   current view `mode` (`"today"`/`"week"`/`"month"`); `_mode_range(mode)`
-   is the single place that turns a mode into a `(start, end)` date range
-   (via `week_bounds`/`month_bounds`), used by `_dashboard_draw` to decide
-   what's on screen. `_dashboard_draw` groups `_fetch_entries` rows by date
-   and renders one subheader + subtotal per day (so week/month views break
-   out by day, not just one flat table) rather than re-querying differently
-   than the plain-text commands do. `_dashboard_start`/`_stop`/`_log` mirror
+   `_dashboard_delete_entries`/`_dashboard_delete_range`/`_dashboard_undo`,
+   `_prompt`, `_mode_range`, `_entries_date_bounds`, `_safe_addstr`) — a
+   full-screen `curses`-based live view (stdlib only, still zero
+   dependencies) that can also log and delete work interactively.
+   `_dashboard_main` owns the event loop (poll DB, redraw, read a key,
+   dispatch, repeat) and tracks the current view `mode`
+   (`"today"`/`"week"`/`"month"`); `_mode_range(mode)` is the single place
+   that turns a mode into a `(start, end)` date range (via `week_bounds`/
+   `month_bounds`), used by `_dashboard_draw` to decide what's on screen.
+   `_dashboard_draw` groups `_fetch_entries` rows by date and renders one
+   subheader + subtotal per day (so week/month views break out by day, not
+   just one flat table) rather than re-querying differently than the
+   plain-text commands do. `_dashboard_start`/`_stop`/`_log` mirror
    `cmd_start`/`cmd_stop`/`cmd_add`'s DB logic directly against the same
    tables (kept separate rather than reused, since the `cmd_*` versions read
    args/print to stdout and these read prompts/return a status string
@@ -100,8 +101,15 @@ sections separated by `# ---` banner comments:
    typing the literal word `yes` (via `_prompt`, not a single keypress)
    before deleting — that's intentional friction for a bulk-destructive
    action; don't reduce it to a single `y`/`n` keypress or silently tie it
-   back to `mode`. `_safe_addstr` guards every `addstr` call against writing
-   past the terminal's edge (curses raises `curses.error` if you do), which
+   back to `mode`. Both delete functions return a third value (`stash`): the
+   full deleted rows (via `_ENTRY_COLUMNS`, including `id`) so `[u]` can
+   restore them verbatim, ids included, by re-`INSERT`ing with explicit ids
+   — safe because SQLite `AUTOINCREMENT` never reissues a ids that has
+   already been used, deleted or not. `_dashboard_main` holds `undo_stash`
+   as a single slot (not a stack): it's overwritten by the next delete and
+   cleared after one `[u]`, so undo only ever covers the most recent delete.
+   `_safe_addstr` guards every `addstr` call against writing past the
+   terminal's edge (curses raises `curses.error` if you do), which
    is the main source of crashes when extending this view. Long text (entry
    descriptions, the running-timer line, the status message) is word-wrapped
    rather than truncated, via `_wrap_lines`/`_safe_addstr_wrapped` — entry

@@ -509,7 +509,7 @@ def cmd_dashboard(args):
 
 
 DASHBOARD_FOOTER_LINES = [
-    " [s] start  [x] stop  [a] log today  [p] log past day  [d] delete ids  [D] delete date range ",
+    " [s] start  [x] stop  [a] log today  [p] log past day  [d] delete ids  [D] delete date range  [u] undo ",
     " [t] today  [w] week  [m] month  [q] quit ",
 ]
 
@@ -545,6 +545,7 @@ def _dashboard_main(stdscr):
 
     mode = "today"
     message, message_attr = "", 0
+    undo_stash = None
     while True:
         conn = get_conn()
         try:
@@ -568,9 +569,16 @@ def _dashboard_main(stdscr):
             elif ch == ord('p'):
                 message, message_attr = _dashboard_log_past(stdscr, conn, pair)
             elif ch == ord('d'):
-                message, message_attr = _dashboard_delete_entries(stdscr, conn, pair)
+                message, message_attr, stash = _dashboard_delete_entries(stdscr, conn, pair)
+                if stash:
+                    undo_stash = stash
             elif ch == ord('D'):
-                message, message_attr = _dashboard_delete_range(stdscr, conn, pair)
+                message, message_attr, stash = _dashboard_delete_range(stdscr, conn, pair)
+                if stash:
+                    undo_stash = stash
+            elif ch == ord('u'):
+                message, message_attr = _dashboard_undo(stdscr, conn, pair, undo_stash)
+                undo_stash = None
         finally:
             conn.close()
 
@@ -764,10 +772,15 @@ def _dashboard_log_past(stdscr, conn, pair):
     return _dashboard_log(stdscr, conn, pair, date)
 
 
+_ENTRY_COLUMNS = "id, date, start_time, end_time, duration_minutes, description, ticket, mr, created_at"
+
+
 def _dashboard_delete_entries(stdscr, conn, pair):
+    """Returns (message, attr, stash) - stash is the list of deleted rows
+    (full columns, for [u] to restore), or None if nothing was deleted."""
     ids_s = _prompt(stdscr, "Delete entry ID(s), space-separated: ")
     if not ids_s:
-        return "Delete cancelled.", pair(4)
+        return "Delete cancelled.", pair(4), None
 
     tokens = ids_s.split()
     ids, invalid = [], []
@@ -777,22 +790,27 @@ def _dashboard_delete_entries(stdscr, conn, pair):
         except ValueError:
             invalid.append(tok)
 
-    deleted, not_found = [], []
+    deleted, not_found, stash = [], [], []
     for id_ in ids:
-        cur = conn.execute("DELETE FROM entries WHERE id = ?", (id_,))
-        (deleted if cur.rowcount else not_found).append(id_)
+        row = conn.execute(f"SELECT {_ENTRY_COLUMNS} FROM entries WHERE id = ?", (id_,)).fetchone()
+        if row is None:
+            not_found.append(id_)
+            continue
+        conn.execute("DELETE FROM entries WHERE id = ?", (id_,))
+        deleted.append(id_)
+        stash.append(row)
     conn.commit()
 
     parts = []
     if deleted:
         noun = "entry" if len(deleted) == 1 else "entries"
-        parts.append(f"Deleted {len(deleted)} {noun} (ids {', '.join(map(str, deleted))}).")
+        parts.append(f"Deleted {len(deleted)} {noun} (ids {', '.join(map(str, deleted))}). Press [u] to undo.")
     if not_found:
         parts.append(f"Not found: {', '.join(map(str, not_found))}.")
     if invalid:
         parts.append(f"Ignored invalid input: {', '.join(invalid)}.")
 
-    return " ".join(parts), (pair(1) if deleted else pair(4))
+    return " ".join(parts), (pair(1) if deleted else pair(4)), (stash or None)
 
 
 def _entries_date_bounds(conn):
@@ -803,16 +821,18 @@ def _entries_date_bounds(conn):
 
 
 def _dashboard_delete_range(stdscr, conn, pair):
+    """Returns (message, attr, stash) - stash is the list of deleted rows
+    (full columns, for [u] to restore), or None if nothing was deleted."""
     first, last = _entries_date_bounds(conn)
     if first is None:
-        return "No entries logged.", pair(4)
+        return "No entries logged.", pair(4), None
 
     from_s = _prompt(stdscr, f"Delete from date (blank = first logged day, {first.isoformat()}): ")
     if from_s:
         try:
             start = parse_date(from_s)
         except SystemExit as e:
-            return str(e), pair(4)
+            return str(e), pair(4), None
     else:
         start = first
 
@@ -821,29 +841,43 @@ def _dashboard_delete_range(stdscr, conn, pair):
         try:
             end = parse_date(to_s)
         except SystemExit as e:
-            return str(e), pair(4)
+            return str(e), pair(4), None
     else:
         end = last
 
     if start > end:
-        return f"error: from date ({start.isoformat()}) is after to date ({end.isoformat()}).", pair(4)
+        return f"error: from date ({start.isoformat()}) is after to date ({end.isoformat()}).", pair(4), None
 
     label = f"{start}" if start == end else f"{start} .. {end}"
-    count = conn.execute(
-        "SELECT COUNT(*) FROM entries WHERE date >= ? AND date <= ?",
+    stash = conn.execute(
+        f"SELECT {_ENTRY_COLUMNS} FROM entries WHERE date >= ? AND date <= ?",
         (start.isoformat(), end.isoformat()),
-    ).fetchone()[0]
+    ).fetchall()
+    count = len(stash)
     if count == 0:
-        return f"No entries to delete for {label}.", pair(4)
+        return f"No entries to delete for {label}.", pair(4), None
 
     noun = "entry" if count == 1 else "entries"
     confirm = _prompt(stdscr, f"Type 'yes' to delete {count} {noun} for {label}: ")
     if confirm.strip().lower() != "yes":
-        return "Delete cancelled.", pair(4)
+        return "Delete cancelled.", pair(4), None
 
     conn.execute("DELETE FROM entries WHERE date >= ? AND date <= ?", (start.isoformat(), end.isoformat()))
     conn.commit()
-    return f"Deleted {count} {noun} for {label}.", pair(1)
+    return f"Deleted {count} {noun} for {label}. Press [u] to undo.", pair(1), stash
+
+
+def _dashboard_undo(stdscr, conn, pair, stash):
+    if not stash:
+        return "Nothing to undo.", pair(4)
+    for row in stash:
+        conn.execute(
+            f"INSERT INTO entries ({_ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            row,
+        )
+    conn.commit()
+    noun = "entry" if len(stash) == 1 else "entries"
+    return f"Restored {len(stash)} {noun}.", pair(1)
 
 
 def _dashboard_draw(stdscr, conn, mode, pair, message, message_attr):

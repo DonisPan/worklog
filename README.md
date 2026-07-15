@@ -148,6 +148,7 @@ is always shown in the footer at the bottom of the screen:
 | `p` | log an entry for a past day — prompts for a date as MM-DD (e.g. `07-13`), then the same as `a` |
 | `d` | delete one or more entries by ID — space-separated, e.g. `3 4 6` (the ID column is shown in the table) |
 | `D` | delete entries in a date range you type in — blank "from" defaults to the first logged day, blank "to" defaults to the last, after typing `yes` to confirm |
+| `u` | undo the last `d`/`D` delete — restores the deleted entries with their original IDs |
 | `t` | show today's entries |
 | `w` | show this week's entries, broken out by day |
 | `m` | show this month's entries, broken out by day |
@@ -163,6 +164,10 @@ back to last year if that date hasn't happened yet this year — handy
 for logging a day from last December in January. Every date displayed
 or typed elsewhere in the app (`--date`, `list`, `jira`, the `D` range
 prompts, etc.) uses the full `YYYY-MM-DD` form.
+
+`u` only remembers the single most recent delete (`d` or `D`) for the
+current dashboard session — it isn't a full undo history, and it's
+overwritten the next time you delete something.
 
 ## All commands
 
