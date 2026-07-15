@@ -61,6 +61,18 @@ worklog add "Code review PR #45" -d 45m -tc PROJ-124   # starts at 10:30, where 
 If there's no previous entry on that day, you'll get an error asking for
 an explicit `-f/--from`.
 
+**Sessions that cross midnight** are split automatically into one entry
+per calendar day, so each day's total stays correct:
+```bash
+worklog add "Overnight incident" -f 23:00 -t 01:00 -tc PROJ-1
+# Logged "Overnight incident" - 2h total, split across midnight into 2 entries: [PROJ-1]
+#   2026-07-15  23:00-24:00  1h
+#   2026-07-16  00:00-01:00  1h
+```
+This also applies to `worklog stop` and `edit` when a change pushes an
+entry past midnight — `edit` in that case deletes the original id and
+reports the new id(s), since one entry can no longer represent it.
+
 ### Logging different days
 
 `--date` defaults to today, but accepts several comfy shortcuts so you rarely

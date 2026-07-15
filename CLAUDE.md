@@ -50,14 +50,17 @@ sections separated by `# ---` banner comments:
    in-progress timer started by `worklog start`).
 2. **Parsing helpers** — `parse_date`, `parse_clock`, `parse_duration`,
    `parse_day_month`, plus `format_duration`/`format_time`/`week_bounds`/
-   `month_bounds`. These implement all the flexible input formats described
-   in the README (relative dates like `-2`, weekday names, `9:30am`,
-   `1h30m`, month-day like `07-13`, etc.) and are the most fiddly/regex-heavy
-   part of the codebase. `parse_day_month` has no year — it assumes the
-   current year and rolls back one if that date hasn't happened yet this
-   year, since it's only used for logging *past* days (dashboard `p`).
-   Every date elsewhere is `YYYY-MM-DD`, displayed and typed; `parse_day_month`
-   drops the year but keeps the same `MM-DD` field ordering, not `DD-MM`.
+   `month_bounds`/`split_datetime_range`. These implement all the flexible
+   input formats described in the README (relative dates like `-2`, weekday
+   names, `9:30am`, `1h30m`, month-day like `07-13`, etc.) and are the most
+   fiddly/regex-heavy part of the codebase. `parse_day_month` has no year —
+   it assumes the current year and rolls back one if that date hasn't
+   happened yet this year, since it's only used for logging *past* days
+   (dashboard `p`). Every date elsewhere is `YYYY-MM-DD`, displayed and
+   typed; `parse_day_month` drops the year but keeps the same `MM-DD` field
+   ordering, not `DD-MM`. `split_datetime_range` breaks a session that
+   crosses midnight into one `(date, start_str, end_str, duration_minutes)`
+   segment per calendar day it touches (see the midnight invariant below).
 3. **Shared filtering** (`resolve_range`, `add_range_args`) — the common
    `--today`/`--week`/`--month`/`--date`/`--from-date`/`--to-date` logic
    shared by the `list` and `jira` subcommands, so date-range handling only
@@ -132,9 +135,20 @@ Key invariants to preserve when editing:
 - `current_timer` has exactly one row (`id = 1`, enforced by a `CHECK`
   constraint) — `start`/`stop` insert/delete it, `set` updates it in place.
 - Entries store `start_time`/`end_time` as `HH:MM` strings and
-  `duration_minutes` as an integer derived from them; when adding `edit`
-  logic, keep these three fields consistent (see how `cmd_edit` recomputes
-  `duration`/`to_t` depending on whether `--to` or `--duration` was given).
+  `duration_minutes` as an integer derived from them. A session that
+  crosses midnight is **split into one entry per calendar day** by
+  `split_datetime_range(start_dt, end_dt)` (used by `cmd_stop`, `cmd_add`,
+  `cmd_edit`, `_dashboard_stop`, `_dashboard_log`) rather than stored as a
+  single row with an end time earlier than its start — that would make
+  per-day totals in `list`/`jira`/the dashboard wrong. The pre-midnight
+  segment's `end_time` is the literal string `"24:00"` (not a valid
+  `dt.time`, display-only — `_last_entry_end` special-cases it to mean "no
+  time left that day to continue from" rather than trying to parse it).
+  `cmd_edit` always derives `end_dt` as `start_dt + timedelta(minutes=duration)`
+  (never re-parses the stored `end_time`) so this works whether or not
+  `--to`/`--duration` was given; if editing produces more than one segment,
+  it deletes the original row and inserts new ones (a single id can't
+  represent two entries), so it must report the new id(s) to the user.
 - `-f/--from` on `add` (CLI and dashboard `a`/`p`) is optional: omitting it
   means "continue from `_last_entry_end(conn, date)`", not "start of day" —
   don't default it to midnight or `now()`.

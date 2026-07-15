@@ -145,6 +145,28 @@ def format_time(t):
     return t.strftime("%H:%M")
 
 
+def split_datetime_range(start_dt, end_dt):
+    """Split a (start_dt, end_dt) session into one segment per calendar day
+    it touches, so a session that crosses midnight is stored as separate
+    entries with correct per-day attribution rather than one row with an
+    end time earlier than its start. Returns a list of
+    (date, start_time_str, end_time_str, duration_minutes) tuples; a
+    same-day session yields a single-element list. The pre-midnight
+    segment's end_time_str is the literal "24:00" (not a valid dt.time,
+    display-only) to distinguish "ran to midnight" from "runs to 00:00
+    the next day"."""
+    segments = []
+    cur = start_dt
+    while cur.date() != end_dt.date():
+        midnight = dt.datetime.combine(cur.date() + dt.timedelta(days=1), dt.time(0, 0))
+        minutes = round((midnight - cur).total_seconds() / 60)
+        segments.append((cur.date(), format_time(cur.time()), "24:00", minutes))
+        cur = midnight
+    minutes = round((end_dt - cur).total_seconds() / 60)
+    segments.append((cur.date(), format_time(cur.time()), format_time(end_dt.time()), minutes))
+    return segments
+
+
 def week_bounds(anchor=None):
     anchor = anchor or dt.date.today()
     monday = anchor - dt.timedelta(days=anchor.weekday())
@@ -252,24 +274,33 @@ def cmd_stop(args):
     start_dt = dt.datetime.combine(dt.date.fromisoformat(date_s),
                                     dt.time.fromisoformat(start_s))
     end_dt = dt.datetime.now()
-    duration_minutes = max(1, round((end_dt - start_dt).total_seconds() / 60))
+    if end_dt < start_dt + dt.timedelta(minutes=1):
+        end_dt = start_dt + dt.timedelta(minutes=1)
 
     description = args.description or description
     ticket = args.ticket or ticket
     mr = args.mr or mr
 
-    conn.execute(
-        "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (date_s, start_dt.time().strftime("%H:%M"), end_dt.time().strftime("%H:%M"),
-         duration_minutes, description, ticket, mr, dt.datetime.now().isoformat()),
-    )
+    segments = split_datetime_range(start_dt, end_dt)
+    for seg_date, start_str, end_str, minutes in segments:
+        conn.execute(
+            "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (seg_date.isoformat(), start_str, end_str, minutes, description, ticket, mr, dt.datetime.now().isoformat()),
+        )
     conn.execute("DELETE FROM current_timer WHERE id = 1")
     conn.commit()
-    print(f"Logged \"{description}\" - {format_duration(duration_minutes)} "
-          f"({format_time(start_dt.time())}-{format_time(end_dt.time())})"
-          + (f" [{ticket}]" if ticket else "")
-          + (" (no ticket set)" if not ticket else ""))
+
+    ticket_suffix = (f" [{ticket}]" if ticket else "") + (" (no ticket set)" if not ticket else "")
+    if len(segments) == 1:
+        _, start_str, end_str, minutes = segments[0]
+        print(f"Logged \"{description}\" - {format_duration(minutes)} ({start_str}-{end_str})" + ticket_suffix)
+    else:
+        total = sum(seg[3] for seg in segments)
+        print(f"Logged \"{description}\" - {format_duration(total)} total, split across midnight "
+              f"into {len(segments)} entries:" + ticket_suffix)
+        for seg_date, start_str, end_str, minutes in segments:
+            print(f"  {seg_date.isoformat()}  {start_str}-{end_str}  {format_duration(minutes)}")
 
 
 def cmd_set(args):
@@ -310,12 +341,17 @@ def cmd_status(args):
 
 
 def _last_entry_end(conn, date):
-    """The end_time of the latest-ending entry on `date`, or None if there isn't one."""
+    """The end_time of the latest-ending entry on `date`, or None if there
+    isn't one to continue from - including when the day's last entry ran
+    all the way to midnight ("24:00", see split_datetime_range), since
+    there's no valid time left that day to continue at."""
     row = conn.execute(
         "SELECT end_time FROM entries WHERE date = ? ORDER BY end_time DESC LIMIT 1",
         (date.isoformat(),),
     ).fetchone()
-    return dt.time.fromisoformat(row[0]) if row else None
+    if not row or row[0] == "24:00":
+        return None
+    return dt.time.fromisoformat(row[0])
 
 
 def cmd_add(args):
@@ -330,30 +366,39 @@ def cmd_add(args):
             raise SystemExit(f"error: no previous entry on {date.isoformat()} to continue from; "
                               f"provide -f/--from")
 
+    start_dt = dt.datetime.combine(date, from_t)
     if args.duration:
         duration = parse_duration(args.duration)
-        end_dt = dt.datetime.combine(date, from_t) + dt.timedelta(minutes=duration)
-        to_t = end_dt.time()
+        end_dt = start_dt + dt.timedelta(minutes=duration)
     elif args.to:
         to_t = parse_clock(args.to)
-        start_dt = dt.datetime.combine(date, from_t)
         end_dt = dt.datetime.combine(date, to_t)
         if end_dt <= start_dt:
             end_dt += dt.timedelta(days=1)
-        duration = round((end_dt - start_dt).total_seconds() / 60)
     else:
         raise SystemExit("error: provide either --duration or --to")
 
-    conn.execute(
-        "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (date.isoformat(), format_time(from_t), format_time(to_t), duration,
-         args.description, args.ticket, args.mr, dt.datetime.now().isoformat()),
-    )
+    segments = split_datetime_range(start_dt, end_dt)
+    for seg_date, start_str, end_str, minutes in segments:
+        conn.execute(
+            "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (seg_date.isoformat(), start_str, end_str, minutes,
+             args.description, args.ticket, args.mr, dt.datetime.now().isoformat()),
+        )
     conn.commit()
-    print(f"Logged \"{args.description}\" - {format_duration(duration)} "
-          f"({format_time(from_t)}-{format_time(to_t)}, {date.isoformat()})"
-          + (f" [{args.ticket}]" if args.ticket else ""))
+
+    ticket_suffix = f" [{args.ticket}]" if args.ticket else ""
+    if len(segments) == 1:
+        seg_date, start_str, end_str, minutes = segments[0]
+        print(f"Logged \"{args.description}\" - {format_duration(minutes)} "
+              f"({start_str}-{end_str}, {seg_date.isoformat()})" + ticket_suffix)
+    else:
+        total = sum(seg[3] for seg in segments)
+        print(f"Logged \"{args.description}\" - {format_duration(total)} total, split across midnight "
+              f"into {len(segments)} entries:" + ticket_suffix)
+        for seg_date, start_str, end_str, minutes in segments:
+            print(f"  {seg_date.isoformat()}  {start_str}-{end_str}  {format_duration(minutes)}")
 
 
 def _fetch_entries(conn, start_date, end_date, ticket=None):
@@ -399,33 +444,50 @@ def cmd_edit(args):
     date_s, start_s, end_s, dur, desc, ticket, mr = row
     date = parse_date(args.date) if args.date else dt.date.fromisoformat(date_s)
     from_t = parse_clock(args.from_) if args.from_ else dt.time.fromisoformat(start_s)
+    start_dt = dt.datetime.combine(date, from_t)
 
     if args.duration:
         duration = parse_duration(args.duration)
-        end_dt = dt.datetime.combine(date, from_t) + dt.timedelta(minutes=duration)
-        to_t = end_dt.time()
     elif args.to:
         to_t = parse_clock(args.to)
-        start_dt = dt.datetime.combine(date, from_t)
         end_dt = dt.datetime.combine(date, to_t)
         if end_dt <= start_dt:
             end_dt += dt.timedelta(days=1)
         duration = round((end_dt - start_dt).total_seconds() / 60)
     else:
-        to_t = dt.time.fromisoformat(end_s)
         duration = dur
+
+    end_dt = start_dt + dt.timedelta(minutes=duration)
 
     description = args.description or desc
     ticket = args.ticket if args.ticket is not None else ticket
     mr = args.mr if args.mr is not None else mr
 
-    conn.execute(
-        "UPDATE entries SET date=?, start_time=?, end_time=?, duration_minutes=?, description=?, ticket=?, mr=? "
-        "WHERE id=?",
-        (date.isoformat(), format_time(from_t), format_time(to_t), duration, description, ticket, mr, args.id),
-    )
-    conn.commit()
-    print(f"Updated entry {args.id}.")
+    segments = split_datetime_range(start_dt, end_dt)
+    if len(segments) == 1:
+        seg_date, start_str, end_str, minutes = segments[0]
+        conn.execute(
+            "UPDATE entries SET date=?, start_time=?, end_time=?, duration_minutes=?, description=?, ticket=?, mr=? "
+            "WHERE id=?",
+            (seg_date.isoformat(), start_str, end_str, minutes, description, ticket, mr, args.id),
+        )
+        conn.commit()
+        print(f"Updated entry {args.id}.")
+    else:
+        conn.execute("DELETE FROM entries WHERE id = ?", (args.id,))
+        new_ids = []
+        for seg_date, start_str, end_str, minutes in segments:
+            cur = conn.execute(
+                "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (seg_date.isoformat(), start_str, end_str, minutes, description, ticket, mr, dt.datetime.now().isoformat()),
+            )
+            new_ids.append(cur.lastrowid)
+        conn.commit()
+        print(f"Entry {args.id} now crosses midnight - replaced with {len(segments)} entries "
+              f"(new ids {', '.join(map(str, new_ids))}):")
+        for (seg_date, start_str, end_str, minutes), new_id in zip(segments, new_ids):
+            print(f"  {new_id:>4}  {seg_date.isoformat()}  {start_str}-{end_str}  {format_duration(minutes)}")
 
 
 def cmd_rm(args):
@@ -693,18 +755,27 @@ def _dashboard_stop(stdscr, conn, pair):
     date_s, start_s, description, ticket, mr = row
     start_dt = dt.datetime.combine(dt.date.fromisoformat(date_s), dt.time.fromisoformat(start_s))
     end_dt = dt.datetime.now()
-    duration_minutes = max(1, round((end_dt - start_dt).total_seconds() / 60))
+    if end_dt < start_dt + dt.timedelta(minutes=1):
+        end_dt = start_dt + dt.timedelta(minutes=1)
 
-    conn.execute(
-        "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (date_s, start_dt.time().strftime("%H:%M"), end_dt.time().strftime("%H:%M"),
-         duration_minutes, description, ticket, mr, dt.datetime.now().isoformat()),
-    )
+    segments = split_datetime_range(start_dt, end_dt)
+    for seg_date, start_str, end_str, minutes in segments:
+        conn.execute(
+            "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (seg_date.isoformat(), start_str, end_str, minutes, description, ticket, mr, dt.datetime.now().isoformat()),
+        )
     conn.execute("DELETE FROM current_timer WHERE id = 1")
     conn.commit()
-    return (f'Logged "{description}" - {format_duration(duration_minutes)}'
-            + (f" [{ticket}]" if ticket else " (no ticket set)")), pair(1)
+
+    ticket_suffix = f" [{ticket}]" if ticket else " (no ticket set)"
+    if len(segments) == 1:
+        _, _, _, minutes = segments[0]
+        return f'Logged "{description}" - {format_duration(minutes)}' + ticket_suffix, pair(1)
+    total = sum(seg[3] for seg in segments)
+    parts = ", ".join(f"{d.isoformat()} {s}-{e}" for d, s, e, _ in segments)
+    return (f'Logged "{description}" - {format_duration(total)} total, split across midnight '
+            f"into {len(segments)} entries ({parts})") + ticket_suffix, pair(1)
 
 
 def _dashboard_log(stdscr, conn, pair, date):
@@ -724,14 +795,14 @@ def _dashboard_log(stdscr, conn, pair, date):
         if from_t is None:
             return f"error: no previous entry on {date.isoformat()} to continue from; enter a start time.", pair(4)
 
+    start_dt = dt.datetime.combine(date, from_t)
     dur_s = _prompt(stdscr, "Duration, e.g. 1h30m (blank = enter end time instead): ")
     if dur_s:
         try:
             duration = parse_duration(dur_s)
         except SystemExit as e:
             return str(e), pair(4)
-        end_dt = dt.datetime.combine(date, from_t) + dt.timedelta(minutes=duration)
-        to_t = end_dt.time()
+        end_dt = start_dt + dt.timedelta(minutes=duration)
     else:
         to_s = _prompt(stdscr, "To, e.g. 10:30: ")
         if not to_s:
@@ -740,25 +811,31 @@ def _dashboard_log(stdscr, conn, pair, date):
             to_t = parse_clock(to_s)
         except SystemExit as e:
             return str(e), pair(4)
-        start_dt = dt.datetime.combine(date, from_t)
         end_dt = dt.datetime.combine(date, to_t)
         if end_dt <= start_dt:
             end_dt += dt.timedelta(days=1)
-        duration = round((end_dt - start_dt).total_seconds() / 60)
 
     ticket = _prompt(stdscr, "Ticket (optional): ") or None
     mr = _prompt(stdscr, "MR link (optional): ") or None
 
-    conn.execute(
-        "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (date.isoformat(), format_time(from_t), format_time(to_t), duration,
-         description, ticket, mr, dt.datetime.now().isoformat()),
-    )
+    segments = split_datetime_range(start_dt, end_dt)
+    for seg_date, start_str, end_str, minutes in segments:
+        conn.execute(
+            "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (seg_date.isoformat(), start_str, end_str, minutes, description, ticket, mr, dt.datetime.now().isoformat()),
+        )
     conn.commit()
-    return (f'Logged "{description}" - {format_duration(duration)} '
-            f"({format_time(from_t)}-{format_time(to_t)}, {date.isoformat()})"
-            + (f" [{ticket}]" if ticket else "")), pair(1)
+
+    ticket_suffix = f" [{ticket}]" if ticket else ""
+    if len(segments) == 1:
+        seg_date, start_str, end_str, minutes = segments[0]
+        return (f'Logged "{description}" - {format_duration(minutes)} '
+                f"({start_str}-{end_str}, {seg_date.isoformat()})" + ticket_suffix), pair(1)
+    total = sum(seg[3] for seg in segments)
+    parts = ", ".join(f"{d.isoformat()} {s}-{e}" for d, s, e, _ in segments)
+    return (f'Logged "{description}" - {format_duration(total)} total, split across midnight '
+            f"into {len(segments)} entries ({parts})") + ticket_suffix, pair(1)
 
 
 def _dashboard_log_past(stdscr, conn, pair):
