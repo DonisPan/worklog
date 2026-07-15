@@ -65,40 +65,46 @@ sections separated by `# ---` banner comments:
    each doing its own DB access directly (no ORM/repository layer).
 5. **Dashboard** (`cmd_dashboard`, `_dashboard_main`, `_dashboard_draw`,
    `_dashboard_start`/`_dashboard_stop`/`_dashboard_log`/`_dashboard_log_past`/
-   `_dashboard_delete_entry`/`_dashboard_delete_range`, `_prompt`,
-   `_mode_range`, `_safe_addstr`) — a full-screen `curses`-based live view
-   (stdlib only, still zero dependencies) that can also log and delete work
-   interactively. `_dashboard_main` owns the event loop (poll DB, redraw,
-   read a key, dispatch, repeat) and tracks the current view `mode`
-   (`"today"`/`"week"`/`"month"`); `_mode_range(mode)` is the single place
-   that turns a mode into a `(start, end)` date range (via `week_bounds`/
-   `month_bounds`), used by both `_dashboard_draw` and `_dashboard_delete_range`
-   so they never disagree on what's "currently displayed". `_dashboard_draw`
-   groups `_fetch_entries` rows by date and renders one subheader + subtotal
-   per day (so week/month views break out by day, not just one flat table)
-   rather than re-querying differently than the plain-text commands do.
-   `_dashboard_start`/`_stop`/`_log` mirror `cmd_start`/`cmd_stop`/`cmd_add`'s
-   DB logic directly against the same tables (kept separate rather than
-   reused, since the `cmd_*` versions read args/print to stdout and these
-   read prompts/return a status string instead). `_dashboard_log(date)` is
-   shared by the `a` (today) and `p` (past day, via `_dashboard_log_past`
-   prompting a `parse_day_month` date) keys, and — like `cmd_add` — treats a
-   blank "from" prompt as "continue from the last entry's end time on that
-   date" (see `_last_entry_end`), not just a required field. `_prompt` does
-   its own character-by-character input loop rather than `curses.getstr()`
-   — `getstr()` never terminates on Enter if nothing has been typed yet,
-   which hangs forever on an empty/optional field (e.g. skipping the ticket
-   prompt); don't switch it back to `getstr()`. `_dashboard_delete_range`
-   requires typing the literal word `yes` (via `_prompt`, not a single
-   keypress) before deleting every entry in the current view — that's
-   intentional friction for a bulk-destructive action; don't reduce it to a
-   single `y`/`n` keypress. `_safe_addstr` guards every `addstr` call
-   against writing past the terminal's edge (curses raises `curses.error`
-   if you do), which is the main source of crashes when extending this
-   view. The footer (`DASHBOARD_FOOTER_LINES`, two rows since the key list
-   no longer fits on one) is the single source of truth for the keybinding
-   list shown on screen — update it whenever a key is added or changed so
-   the UI never drifts from what's actually wired up.
+   `_dashboard_delete_entries`/`_dashboard_delete_range`, `_prompt`,
+   `_mode_range`, `_entries_date_bounds`, `_safe_addstr`) — a full-screen
+   `curses`-based live view (stdlib only, still zero dependencies) that can
+   also log and delete work interactively. `_dashboard_main` owns the event
+   loop (poll DB, redraw, read a key, dispatch, repeat) and tracks the
+   current view `mode` (`"today"`/`"week"`/`"month"`); `_mode_range(mode)`
+   is the single place that turns a mode into a `(start, end)` date range
+   (via `week_bounds`/`month_bounds`), used by `_dashboard_draw` to decide
+   what's on screen. `_dashboard_draw` groups `_fetch_entries` rows by date
+   and renders one subheader + subtotal per day (so week/month views break
+   out by day, not just one flat table) rather than re-querying differently
+   than the plain-text commands do. `_dashboard_start`/`_stop`/`_log` mirror
+   `cmd_start`/`cmd_stop`/`cmd_add`'s DB logic directly against the same
+   tables (kept separate rather than reused, since the `cmd_*` versions read
+   args/print to stdout and these read prompts/return a status string
+   instead). `_dashboard_log(date)` is shared by the `a` (today) and `p`
+   (past day, via `_dashboard_log_past` prompting a `parse_day_month` date)
+   keys, and — like `cmd_add` — treats a blank "from" prompt as "continue
+   from the last entry's end time on that date" (see `_last_entry_end`), not
+   just a required field. `_prompt` does its own character-by-character
+   input loop rather than `curses.getstr()` — `getstr()` never terminates on
+   Enter if nothing has been typed yet, which hangs forever on an
+   empty/optional field (e.g. skipping the ticket prompt); don't switch it
+   back to `getstr()`. `_dashboard_delete_entries` takes a *space-separated*
+   list of IDs (`3 4 6`) and reports deleted/not-found/invalid separately
+   rather than aborting the whole batch on one bad token. `_dashboard_delete_range`
+   is deliberately **not** tied to the currently displayed mode/range — it
+   always prompts its own from/to dates (via `parse_date`, so it accepts the
+   same relative/weekday/ISO forms as everywhere else), defaulting blank
+   from/to to `_entries_date_bounds`' first/last logged day, and requires
+   typing the literal word `yes` (via `_prompt`, not a single keypress)
+   before deleting — that's intentional friction for a bulk-destructive
+   action; don't reduce it to a single `y`/`n` keypress or silently tie it
+   back to `mode`. `_safe_addstr` guards every `addstr` call against writing
+   past the terminal's edge (curses raises `curses.error` if you do), which
+   is the main source of crashes when extending this view. The footer
+   (`DASHBOARD_FOOTER_LINES`, two rows since the key list no longer fits on
+   one) is the single source of truth for the keybinding list shown on
+   screen — update it whenever a key is added or changed so the UI never
+   drifts from what's actually wired up.
 
 `build_parser()` wires up argparse subcommands and maps each to its
 `cmd_*` function via `set_defaults(func=...)`; `main()` just parses args

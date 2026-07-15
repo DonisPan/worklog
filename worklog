@@ -505,7 +505,7 @@ def cmd_dashboard(args):
 
 
 DASHBOARD_FOOTER_LINES = [
-    " [s] start  [x] stop  [a] log today  [p] log past day  [d] delete entry  [D] delete range ",
+    " [s] start  [x] stop  [a] log today  [p] log past day  [d] delete ids  [D] delete date range ",
     " [t] today  [w] week  [m] month  [q] quit ",
 ]
 
@@ -564,9 +564,9 @@ def _dashboard_main(stdscr):
             elif ch == ord('p'):
                 message, message_attr = _dashboard_log_past(stdscr, conn, pair)
             elif ch == ord('d'):
-                message, message_attr = _dashboard_delete_entry(stdscr, conn, pair)
+                message, message_attr = _dashboard_delete_entries(stdscr, conn, pair)
             elif ch == ord('D'):
-                message, message_attr = _dashboard_delete_range(stdscr, conn, pair, mode)
+                message, message_attr = _dashboard_delete_range(stdscr, conn, pair)
         finally:
             conn.close()
 
@@ -736,23 +736,70 @@ def _dashboard_log_past(stdscr, conn, pair):
     return _dashboard_log(stdscr, conn, pair, date)
 
 
-def _dashboard_delete_entry(stdscr, conn, pair):
-    id_s = _prompt(stdscr, "Delete entry ID: ")
-    if not id_s:
+def _dashboard_delete_entries(stdscr, conn, pair):
+    ids_s = _prompt(stdscr, "Delete entry ID(s), space-separated: ")
+    if not ids_s:
         return "Delete cancelled.", pair(4)
-    try:
-        id_ = int(id_s)
-    except ValueError:
-        return f"error: '{id_s}' is not a valid entry id.", pair(4)
-    cur = conn.execute("DELETE FROM entries WHERE id = ?", (id_,))
+
+    tokens = ids_s.split()
+    ids, invalid = [], []
+    for tok in tokens:
+        try:
+            ids.append(int(tok))
+        except ValueError:
+            invalid.append(tok)
+
+    deleted, not_found = [], []
+    for id_ in ids:
+        cur = conn.execute("DELETE FROM entries WHERE id = ?", (id_,))
+        (deleted if cur.rowcount else not_found).append(id_)
     conn.commit()
-    if cur.rowcount == 0:
-        return f"No entry with id {id_}.", pair(4)
-    return f"Deleted entry {id_}.", pair(1)
+
+    parts = []
+    if deleted:
+        noun = "entry" if len(deleted) == 1 else "entries"
+        parts.append(f"Deleted {len(deleted)} {noun} (ids {', '.join(map(str, deleted))}).")
+    if not_found:
+        parts.append(f"Not found: {', '.join(map(str, not_found))}.")
+    if invalid:
+        parts.append(f"Ignored invalid input: {', '.join(invalid)}.")
+
+    return " ".join(parts), (pair(1) if deleted else pair(4))
 
 
-def _dashboard_delete_range(stdscr, conn, pair, mode):
-    start, end = _mode_range(mode)
+def _entries_date_bounds(conn):
+    row = conn.execute("SELECT MIN(date), MAX(date) FROM entries").fetchone()
+    if not row or row[0] is None:
+        return None, None
+    return dt.date.fromisoformat(row[0]), dt.date.fromisoformat(row[1])
+
+
+def _dashboard_delete_range(stdscr, conn, pair):
+    first, last = _entries_date_bounds(conn)
+    if first is None:
+        return "No entries logged.", pair(4)
+
+    from_s = _prompt(stdscr, f"Delete from date (blank = first logged day, {first.isoformat()}): ")
+    if from_s:
+        try:
+            start = parse_date(from_s)
+        except SystemExit as e:
+            return str(e), pair(4)
+    else:
+        start = first
+
+    to_s = _prompt(stdscr, f"Delete to date (blank = last logged day, {last.isoformat()}): ")
+    if to_s:
+        try:
+            end = parse_date(to_s)
+        except SystemExit as e:
+            return str(e), pair(4)
+    else:
+        end = last
+
+    if start > end:
+        return f"error: from date ({start.isoformat()}) is after to date ({end.isoformat()}).", pair(4)
+
     label = f"{start}" if start == end else f"{start} .. {end}"
     count = conn.execute(
         "SELECT COUNT(*) FROM entries WHERE date >= ? AND date <= ?",
@@ -762,7 +809,7 @@ def _dashboard_delete_range(stdscr, conn, pair, mode):
         return f"No entries to delete for {label}.", pair(4)
 
     noun = "entry" if count == 1 else "entries"
-    confirm = _prompt(stdscr, f"Type 'yes' to delete {count} {noun} for {label} ({mode}): ")
+    confirm = _prompt(stdscr, f"Type 'yes' to delete {count} {noun} for {label}: ")
     if confirm.strip().lower() != "yes":
         return "Delete cancelled.", pair(4)
 

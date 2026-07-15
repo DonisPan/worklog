@@ -145,8 +145,8 @@ is always shown in the footer at the bottom of the screen:
 | `x` | stop the running timer and save it as an entry |
 | `a` | log an entry for today (prompts for description, from, duration/to, ticket) |
 | `p` | log an entry for a past day — prompts for a date as day/month (e.g. `13/07`), then the same as `a` |
-| `d` | delete a single entry by ID (the ID column is shown in the table) |
-| `D` | delete **every** entry in the currently displayed range (today/week/month), after typing `yes` to confirm |
+| `d` | delete one or more entries by ID — space-separated, e.g. `3 4 6` (the ID column is shown in the table) |
+| `D` | delete entries in a date range you type in — blank "from" defaults to the first logged day, blank "to" defaults to the last, after typing `yes` to confirm |
 | `t` | show today's entries |
 | `w` | show this week's entries, broken out by day |
 | `m` | show this month's entries, broken out by day |
