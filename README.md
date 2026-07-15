@@ -125,13 +125,22 @@ An interactive, full-screen view (built on the stdlib `curses` module —
 still no dependencies) showing the running timer with a live elapsed
 time, and a table of today's or this week's entries with a running
 total. Entries with no ticket attached are highlighted so you don't
-forget them.
+forget them. You can log work directly from here too, no need to drop
+back to the shell. The full set of shortcuts is always shown in the
+footer at the bottom of the screen:
 
 | Key | Action |
 |---|---|
+| `s` | start a timer (prompts for description, then ticket) |
+| `x` | stop the running timer and save it as an entry |
+| `a` | log a past entry for today (prompts for description, from, duration/to, ticket) |
 | `t` | show today's entries |
 | `w` | show this week's entries |
 | `q` / `Esc` | quit |
+
+Ticket is always optional when prompted — leave it blank and press Enter to
+skip it. `a` only logs against today; use `worklog add --date ...` from the
+shell to backfill other days.
 
 ## All commands
 

@@ -61,14 +61,26 @@ sections separated by `# ---` banner comments:
    (`start`, `stop`, `set`, `status`, `add`, `list`, `edit`, `rm`, `jira`),
    each doing its own DB access directly (no ORM/repository layer).
 5. **Dashboard** (`cmd_dashboard`, `_dashboard_main`, `_dashboard_draw`,
+   `_dashboard_start`/`_dashboard_stop`/`_dashboard_add`, `_prompt`,
    `_safe_addstr`) — a full-screen `curses`-based live view (stdlib only,
-   still zero dependencies). `_dashboard_main` owns the event loop (poll
-   DB, redraw, read a key, repeat) and toggles between `today`/`week`
-   modes; `_dashboard_draw` is the pure rendering step and reuses
-   `_fetch_entries`/`week_bounds` rather than re-querying differently than
-   the plain-text commands do. `_safe_addstr` guards every `addstr` call
-   against writing past the terminal's edge (curses raises `curses.error`
-   if you do), which is the main source of crashes when extending this view.
+   still zero dependencies) that can also log work interactively.
+   `_dashboard_main` owns the event loop (poll DB, redraw, read a key,
+   dispatch, repeat); `_dashboard_draw` is the pure rendering step and
+   reuses `_fetch_entries`/`week_bounds` rather than re-querying
+   differently than the plain-text commands do. `_dashboard_start`/`_stop`/
+   `_add` mirror `cmd_start`/`cmd_stop`/`cmd_add`'s DB logic directly
+   against the same tables (kept separate rather than reused, since the
+   `cmd_*` versions read args/print to stdout and these read prompts/return
+   a status string instead). `_prompt` does its own character-by-character
+   input loop rather than `curses.getstr()` — `getstr()` never terminates
+   on Enter if nothing has been typed yet, which hangs forever on an
+   empty/optional field (e.g. skipping the ticket prompt); don't switch it
+   back to `getstr()`. `_safe_addstr` guards every `addstr` call against
+   writing past the terminal's edge (curses raises `curses.error` if you
+   do), which is the main source of crashes when extending this view. The
+   footer (`DASHBOARD_FOOTER`) is the single source of truth for the
+   keybinding list shown on screen — update it whenever a key is added or
+   changed so the UI never drifts from what's actually wired up.
 
 `build_parser()` wires up argparse subcommands and maps each to its
 `cmd_*` function via `set_defaults(func=...)`; `main()` just parses args

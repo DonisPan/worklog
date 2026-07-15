@@ -459,6 +459,9 @@ def cmd_dashboard(args):
         pass
 
 
+DASHBOARD_FOOTER = " [s] start timer   [x] stop timer   [a] log past entry   [t] today   [w] week   [q] quit "
+
+
 def _dashboard_main(stdscr):
     import curses
 
@@ -470,30 +473,37 @@ def _dashboard_main(stdscr):
     if has_color:
         curses.start_color()
         curses.use_default_colors()
-        curses.init_pair(1, curses.COLOR_GREEN, -1)   # running timer
+        curses.init_pair(1, curses.COLOR_GREEN, -1)   # running timer / success messages
         curses.init_pair(2, curses.COLOR_YELLOW, -1)  # ticket
         curses.init_pair(3, curses.COLOR_CYAN, -1)     # section headers
-        curses.init_pair(4, curses.COLOR_RED, -1)      # no-ticket warning
+        curses.init_pair(4, curses.COLOR_RED, -1)      # no-ticket warning / errors
         curses.init_pair(5, curses.COLOR_BLACK, curses.COLOR_CYAN)  # title/footer bars
 
     def pair(n):
         return curses.color_pair(n) if has_color else 0
 
     mode = "today"
+    message, message_attr = "", 0
     while True:
         conn = get_conn()
         try:
-            _dashboard_draw(stdscr, conn, mode, pair)
+            _dashboard_draw(stdscr, conn, mode, pair, message, message_attr)
+
+            ch = stdscr.getch()
+            if ch in (ord('q'), ord('Q'), 27):
+                break
+            elif ch in (ord('t'), ord('T')):
+                mode = "today"
+            elif ch in (ord('w'), ord('W')):
+                mode = "week"
+            elif ch in (ord('s'), ord('S')):
+                message, message_attr = _dashboard_start(stdscr, conn, pair)
+            elif ch in (ord('x'), ord('X')):
+                message, message_attr = _dashboard_stop(stdscr, conn, pair)
+            elif ch in (ord('a'), ord('A')):
+                message, message_attr = _dashboard_add(stdscr, conn, pair)
         finally:
             conn.close()
-
-        ch = stdscr.getch()
-        if ch in (ord('q'), ord('Q'), 27):
-            break
-        elif ch in (ord('t'), ord('T')):
-            mode = "today"
-        elif ch in (ord('w'), ord('W')):
-            mode = "week"
 
 
 def _safe_addstr(stdscr, y, x, text, attr=0):
@@ -506,7 +516,148 @@ def _safe_addstr(stdscr, y, x, text, attr=0):
         pass
 
 
-def _dashboard_draw(stdscr, conn, mode, pair):
+def _prompt(stdscr, label):
+    """Blocking single-line input on the second-to-last row. Returns "" on
+    cancel (Esc) or on an empty submit (up to the caller to treat as cancel).
+
+    Reads keys one at a time instead of using curses.getstr(): getstr never
+    terminates on Enter if nothing has been typed yet (a long-standing
+    ncurses quirk), which would hang forever on an empty "optional" field.
+    """
+    import curses
+
+    h, w = stdscr.getmaxyx()
+    y = h - 2
+    max_len = max(0, w - len(label) - 2)
+
+    curses.curs_set(1)
+    stdscr.nodelay(False)
+    stdscr.keypad(True)
+    buf = []
+    try:
+        while True:
+            _safe_addstr(stdscr, y, 0, " " * (w - 1))
+            _safe_addstr(stdscr, y, 0, label + "".join(buf), curses.A_BOLD)
+            stdscr.move(y, min(len(label) + len(buf), max(0, w - 1)))
+            stdscr.refresh()
+
+            ch = stdscr.getch()
+            if ch in (10, 13, curses.KEY_ENTER):
+                break
+            elif ch == 27:
+                buf = []
+                break
+            elif ch in (curses.KEY_BACKSPACE, 127, 8):
+                if buf:
+                    buf.pop()
+            elif 32 <= ch <= 126 and len(buf) < max_len:
+                buf.append(chr(ch))
+    except (curses.error, KeyboardInterrupt):
+        pass
+    finally:
+        curses.curs_set(0)
+        stdscr.nodelay(True)
+        stdscr.timeout(500)
+    return "".join(buf).strip()
+
+
+def _dashboard_start(stdscr, conn, pair):
+    import curses
+
+    row = conn.execute("SELECT description FROM current_timer WHERE id = 1").fetchone()
+    if row:
+        return f'A timer is already running ("{row[0]}"). Stop it first with [x].', pair(4)
+
+    description = _prompt(stdscr, "Description: ")
+    if not description:
+        return "Start cancelled (no description).", pair(4)
+    ticket = _prompt(stdscr, "Ticket (optional): ") or None
+
+    now = dt.datetime.now()
+    conn.execute(
+        "INSERT INTO current_timer (id, date, start_time, description, ticket, mr) "
+        "VALUES (1, ?, ?, ?, ?, NULL)",
+        (now.date().isoformat(), now.time().strftime("%H:%M:%S"), description, ticket),
+    )
+    conn.commit()
+    return f'Started "{description}"' + (f" [{ticket}]" if ticket else ""), pair(1)
+
+
+def _dashboard_stop(stdscr, conn, pair):
+    row = conn.execute(
+        "SELECT date, start_time, description, ticket, mr FROM current_timer WHERE id = 1"
+    ).fetchone()
+    if not row:
+        return "No timer running.", pair(4)
+
+    date_s, start_s, description, ticket, mr = row
+    start_dt = dt.datetime.combine(dt.date.fromisoformat(date_s), dt.time.fromisoformat(start_s))
+    end_dt = dt.datetime.now()
+    duration_minutes = max(1, round((end_dt - start_dt).total_seconds() / 60))
+
+    conn.execute(
+        "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (date_s, start_dt.time().strftime("%H:%M"), end_dt.time().strftime("%H:%M"),
+         duration_minutes, description, ticket, mr, dt.datetime.now().isoformat()),
+    )
+    conn.execute("DELETE FROM current_timer WHERE id = 1")
+    conn.commit()
+    return (f'Logged "{description}" - {format_duration(duration_minutes)}'
+            + (f" [{ticket}]" if ticket else " (no ticket set)")), pair(1)
+
+
+def _dashboard_add(stdscr, conn, pair):
+    description = _prompt(stdscr, "Description: ")
+    if not description:
+        return "Add cancelled (no description).", pair(4)
+
+    from_s = _prompt(stdscr, "From, e.g. 09:00 (today): ")
+    if not from_s:
+        return "Add cancelled (no start time).", pair(4)
+    try:
+        from_t = parse_clock(from_s)
+    except SystemExit as e:
+        return str(e), pair(4)
+
+    today = dt.date.today()
+    dur_s = _prompt(stdscr, "Duration, e.g. 1h30m (blank = enter end time instead): ")
+    if dur_s:
+        try:
+            duration = parse_duration(dur_s)
+        except SystemExit as e:
+            return str(e), pair(4)
+        end_dt = dt.datetime.combine(today, from_t) + dt.timedelta(minutes=duration)
+        to_t = end_dt.time()
+    else:
+        to_s = _prompt(stdscr, "To, e.g. 10:30: ")
+        if not to_s:
+            return "Add cancelled (no end time or duration).", pair(4)
+        try:
+            to_t = parse_clock(to_s)
+        except SystemExit as e:
+            return str(e), pair(4)
+        start_dt = dt.datetime.combine(today, from_t)
+        end_dt = dt.datetime.combine(today, to_t)
+        if end_dt <= start_dt:
+            end_dt += dt.timedelta(days=1)
+        duration = round((end_dt - start_dt).total_seconds() / 60)
+
+    ticket = _prompt(stdscr, "Ticket (optional): ") or None
+
+    conn.execute(
+        "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
+        (today.isoformat(), format_time(from_t), format_time(to_t), duration,
+         description, ticket, dt.datetime.now().isoformat()),
+    )
+    conn.commit()
+    return (f'Logged "{description}" - {format_duration(duration)} '
+            f"({format_time(from_t)}-{format_time(to_t)})"
+            + (f" [{ticket}]" if ticket else "")), pair(1)
+
+
+def _dashboard_draw(stdscr, conn, mode, pair, message, message_attr):
     import curses
 
     stdscr.erase()
@@ -549,7 +700,7 @@ def _dashboard_draw(stdscr, conn, mode, pair):
 
     total = 0
     for id_, date_s, start_s, end_s, dur, desc, ticket, mr in rows:
-        if y >= h - 2:
+        if y >= h - 3:
             break
         total += dur
         ticket_disp = ticket or "-"
@@ -561,11 +712,13 @@ def _dashboard_draw(stdscr, conn, mode, pair):
     if rows:
         y += 1
         _safe_addstr(stdscr, y, 0, f"Total: {format_duration(total)} across {len(rows)} entries", curses.A_BOLD)
-    elif y < h - 1:
+    elif y < h - 2:
         _safe_addstr(stdscr, y, 0, "No entries.", curses.A_DIM)
 
-    footer = " [t] today   [w] week   [q] quit "
-    _safe_addstr(stdscr, h - 1, 0, footer.center(w), pair(5))
+    if message:
+        _safe_addstr(stdscr, h - 2, 0, message, message_attr)
+
+    _safe_addstr(stdscr, h - 1, 0, DASHBOARD_FOOTER.center(w), pair(5))
     stdscr.refresh()
 
 
