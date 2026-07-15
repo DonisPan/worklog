@@ -12,6 +12,7 @@ import datetime as dt
 import re
 import sqlite3
 import sys
+import textwrap
 from pathlib import Path
 
 DB_PATH = Path.home() / ".worklog" / "worklog.db"
@@ -581,6 +582,28 @@ def _safe_addstr(stdscr, y, x, text, attr=0):
         pass
 
 
+def _wrap_lines(stdscr, text, x=0):
+    """Word-wrap `text` to fit between column `x` and the terminal's right edge."""
+    _, w = stdscr.getmaxyx()
+    width = max(1, w - x - 1)
+    return textwrap.wrap(text, width=width, break_long_words=True, break_on_hyphens=False) or [""]
+
+
+def _safe_addstr_wrapped(stdscr, y, x, text, attr=0, max_y=None):
+    """Like _safe_addstr, but wraps `text` onto as many lines as needed (each
+    starting at column `x`) instead of truncating it. Stops before `max_y`
+    (default: the terminal height) so callers can reserve rows below it.
+    Returns the row after the last line written."""
+    h, _ = stdscr.getmaxyx()
+    limit = h if max_y is None else max_y
+    for line in _wrap_lines(stdscr, text, x):
+        if y >= limit:
+            break
+        _safe_addstr(stdscr, y, x, line, attr)
+        y += 1
+    return y
+
+
 def _prompt(stdscr, label):
     """Blocking single-line input on the second-to-last row. Returns "" on
     cancel (Esc) or on an empty submit (up to the caller to treat as cancel).
@@ -826,6 +849,13 @@ def _dashboard_draw(stdscr, conn, mode, pair, message, message_attr):
 
     _safe_addstr(stdscr, 0, 0, " worklog dashboard ".center(w), pair(5) | curses.A_BOLD)
 
+    # The message can wrap onto more than one line (e.g. a long bulk-delete
+    # report), so figure out how many rows it needs before laying out the
+    # content above it - the footer always stays pinned to the last two rows.
+    message_lines = _wrap_lines(stdscr, message) if message else []
+    msg_row_start = h - 2 - len(message_lines)
+    content_limit = msg_row_start
+
     y = 2
     row = conn.execute(
         "SELECT date, start_time, description, ticket, mr FROM current_timer WHERE id = 1"
@@ -834,11 +864,11 @@ def _dashboard_draw(stdscr, conn, mode, pair, message, message_attr):
         date_s, start_s, description, ticket, mr = row
         start_dt = dt.datetime.combine(dt.date.fromisoformat(date_s), dt.time.fromisoformat(start_s))
         elapsed = round((dt.datetime.now() - start_dt).total_seconds() / 60)
-        _safe_addstr(stdscr, y, 0, f'● Running: "{description}"', pair(1) | curses.A_BOLD)
-        y += 1
-        _safe_addstr(stdscr, y, 2, f"started {format_time(start_dt.time())} ({format_duration(elapsed)} ago)")
-        y += 1
-        if ticket:
+        y = _safe_addstr_wrapped(stdscr, y, 0, f'● Running: "{description}"', pair(1) | curses.A_BOLD, content_limit)
+        if y < content_limit:
+            _safe_addstr(stdscr, y, 2, f"started {format_time(start_dt.time())} ({format_duration(elapsed)} ago)")
+            y += 1
+        if ticket and y < content_limit:
             _safe_addstr(stdscr, y, 2, f"ticket  {ticket}", pair(2))
             y += 1
     else:
@@ -855,8 +885,6 @@ def _dashboard_draw(stdscr, conn, mode, pair, message, message_attr):
     header = f"{'ID':>4}  {'TIME':11}  {'DUR':>7}  {'TICKET':10}  DESCRIPTION"
     _safe_addstr(stdscr, y, 0, header, curses.A_UNDERLINE)
     y += 1
-
-    content_limit = h - 4  # leaves room for the message row and two footer rows
 
     day_order = []
     day_groups = {}
@@ -880,10 +908,10 @@ def _dashboard_draw(stdscr, conn, mode, pair, message, message_attr):
             if y >= content_limit:
                 break
             ticket_disp = ticket or "-"
-            line = f"{id_:>4}  {start_s}-{end_s}  {format_duration(dur):>7}  {ticket_disp:10}  {desc}"
+            prefix = f"{id_:>4}  {start_s}-{end_s}  {format_duration(dur):>7}  {ticket_disp:10}  "
             attr = pair(4) if not ticket else 0
-            _safe_addstr(stdscr, y, 0, line, attr)
-            y += 1
+            _safe_addstr(stdscr, y, 0, prefix, attr)
+            y = _safe_addstr_wrapped(stdscr, y, len(prefix), desc, attr, content_limit)
         y += 1
 
     if rows:
@@ -892,8 +920,8 @@ def _dashboard_draw(stdscr, conn, mode, pair, message, message_attr):
     elif y < content_limit:
         _safe_addstr(stdscr, y, 0, "No entries.", curses.A_DIM)
 
-    if message:
-        _safe_addstr(stdscr, h - 3, 0, message, message_attr)
+    for i, line in enumerate(message_lines):
+        _safe_addstr(stdscr, msg_row_start + i, 0, line, message_attr)
 
     _safe_addstr(stdscr, h - 2, 0, DASHBOARD_FOOTER_LINES[0].center(w), pair(5))
     _safe_addstr(stdscr, h - 1, 0, DASHBOARD_FOOTER_LINES[1].center(w), pair(5))

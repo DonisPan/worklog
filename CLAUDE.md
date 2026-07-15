@@ -100,11 +100,18 @@ sections separated by `# ---` banner comments:
    action; don't reduce it to a single `y`/`n` keypress or silently tie it
    back to `mode`. `_safe_addstr` guards every `addstr` call against writing
    past the terminal's edge (curses raises `curses.error` if you do), which
-   is the main source of crashes when extending this view. The footer
-   (`DASHBOARD_FOOTER_LINES`, two rows since the key list no longer fits on
-   one) is the single source of truth for the keybinding list shown on
-   screen — update it whenever a key is added or changed so the UI never
-   drifts from what's actually wired up.
+   is the main source of crashes when extending this view. Long text (entry
+   descriptions, the running-timer line, the status message) is word-wrapped
+   rather than truncated, via `_wrap_lines`/`_safe_addstr_wrapped` — entry
+   rows wrap the description under the fixed ID/TIME/DUR/TICKET prefix
+   column, and the message can grow to multiple lines (e.g. a long
+   bulk-delete report), so `_dashboard_draw` computes `message_lines` and
+   `content_limit` *before* laying out anything else, sizing the content
+   area to whatever's left above the message and the two fixed footer rows.
+   The footer (`DASHBOARD_FOOTER_LINES`, two rows since the key list no
+   longer fits on one) is the single source of truth for the keybinding list
+   shown on screen — update it whenever a key is added or changed so the UI
+   never drifts from what's actually wired up.
 
 `build_parser()` wires up argparse subcommands and maps each to its
 `cmd_*` function via `set_defaults(func=...)`; `main()` just parses args
