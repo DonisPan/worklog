@@ -52,6 +52,15 @@ worklog add "Standup + unplanned support" -f 11:15 -d 20m
 `-f/--from` is a clock time (`09:00`, `9:30am`). Give either `-d/--duration`
 (`1h30m`, `1.5h`, `45m`, `1:30`) or `-t/--to` (another clock time).
 
+You can leave out `-f/--from` entirely — it then continues from the end
+time of the last entry logged on that day:
+```bash
+worklog add "Fixed login redirect bug" -f 09:00 -d 1h30m -tc PROJ-123
+worklog add "Code review PR #45" -d 45m -tc PROJ-124   # starts at 10:30, where the last entry left off
+```
+If there's no previous entry on that day, you'll get an error asking for
+an explicit `-f/--from`.
+
 ### Logging different days
 
 `--date` defaults to today, but accepts several comfy shortcuts so you rarely
@@ -123,24 +132,33 @@ worklog dashboard
 
 An interactive, full-screen view (built on the stdlib `curses` module —
 still no dependencies) showing the running timer with a live elapsed
-time, and a table of today's or this week's entries with a running
-total. Entries with no ticket attached are highlighted so you don't
-forget them. You can log work directly from here too, no need to drop
-back to the shell. The full set of shortcuts is always shown in the
-footer at the bottom of the screen:
+time, and a table of today's, this week's, or this month's entries with
+a running total. Week and month views break entries out by day, each
+with its own subtotal. Entries with no ticket attached are highlighted
+so you don't forget them. You can log and delete work directly from
+here too, no need to drop back to the shell. The full set of shortcuts
+is always shown in the footer at the bottom of the screen:
 
 | Key | Action |
 |---|---|
 | `s` | start a timer (prompts for description, then ticket) |
 | `x` | stop the running timer and save it as an entry |
-| `a` | log a past entry for today (prompts for description, from, duration/to, ticket) |
+| `a` | log an entry for today (prompts for description, from, duration/to, ticket) |
+| `p` | log an entry for a past day — prompts for a date as day/month (e.g. `13/07`), then the same as `a` |
+| `d` | delete a single entry by ID (the ID column is shown in the table) |
+| `D` | delete **every** entry in the currently displayed range (today/week/month), after typing `yes` to confirm |
 | `t` | show today's entries |
-| `w` | show this week's entries |
+| `w` | show this week's entries, broken out by day |
+| `m` | show this month's entries, broken out by day |
 | `q` / `Esc` | quit |
 
-Ticket is always optional when prompted — leave it blank and press Enter to
-skip it. `a` only logs against today; use `worklog add --date ...` from the
-shell to backfill other days.
+Ticket is always optional when prompted — leave it blank and press Enter
+to skip it. The "from" time is also optional on `a`/`p` — leave it blank
+to continue from the end of the last entry logged on that day, same as
+`worklog add` without `-f`. `p` only takes day/month (no year): it
+assumes the current year, rolling back to last year if that date hasn't
+happened yet this year — handy for logging a day from last December in
+January.
 
 ## All commands
 
@@ -150,7 +168,7 @@ shell to backfill other days.
 | `worklog stop [--description DESC] [-tc TICKET] [-m MR]` | stop it, save the entry |
 | `worklog set [--description DESC] [-tc TICKET] [-m MR]` | edit the running timer without stopping it |
 | `worklog status` | show the running timer |
-| `worklog add "desc" -f TIME (-d DURATION \| -t TIME) [--date DATE] [-tc TICKET] [-m MR]` | log a past session |
+| `worklog add "desc" [-f TIME] (-d DURATION \| -t TIME) [--date DATE] [-tc TICKET] [-m MR]` | log a past session; omit `-f` to continue from the last entry that day |
 | `worklog list [--today\|--week\|--date D\|--from-date D --to-date D] [--ticket T]` | list entries |
 | `worklog edit ID [...]` | edit an entry |
 | `worklog rm ID` | delete an entry |

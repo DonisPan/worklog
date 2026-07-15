@@ -49,10 +49,13 @@ sections separated by `# ---` banner comments:
    sessions) and `current_timer` (at most one row, id fixed at 1 — the
    in-progress timer started by `worklog start`).
 2. **Parsing helpers** — `parse_date`, `parse_clock`, `parse_duration`,
-   plus `format_duration`/`format_time`/`week_bounds`. These implement all
-   the flexible input formats described in the README (relative dates like
-   `-2`, weekday names, `9:30am`, `1h30m`, etc.) and are the most
-   fiddly/regex-heavy part of the codebase.
+   `parse_day_month`, plus `format_duration`/`format_time`/`week_bounds`/
+   `month_bounds`. These implement all the flexible input formats described
+   in the README (relative dates like `-2`, weekday names, `9:30am`,
+   `1h30m`, day/month like `13/07`, etc.) and are the most fiddly/regex-heavy
+   part of the codebase. `parse_day_month` has no year — it assumes the
+   current year and rolls back one if that date hasn't happened yet this
+   year, since it's only used for logging *past* days (dashboard `p`).
 3. **Shared filtering** (`resolve_range`, `add_range_args`) — the common
    `--today`/`--week`/`--date`/`--from-date`/`--to-date` logic shared by
    the `list` and `jira` subcommands, so date-range handling only needs to
@@ -61,26 +64,41 @@ sections separated by `# ---` banner comments:
    (`start`, `stop`, `set`, `status`, `add`, `list`, `edit`, `rm`, `jira`),
    each doing its own DB access directly (no ORM/repository layer).
 5. **Dashboard** (`cmd_dashboard`, `_dashboard_main`, `_dashboard_draw`,
-   `_dashboard_start`/`_dashboard_stop`/`_dashboard_add`, `_prompt`,
-   `_safe_addstr`) — a full-screen `curses`-based live view (stdlib only,
-   still zero dependencies) that can also log work interactively.
-   `_dashboard_main` owns the event loop (poll DB, redraw, read a key,
-   dispatch, repeat); `_dashboard_draw` is the pure rendering step and
-   reuses `_fetch_entries`/`week_bounds` rather than re-querying
-   differently than the plain-text commands do. `_dashboard_start`/`_stop`/
-   `_add` mirror `cmd_start`/`cmd_stop`/`cmd_add`'s DB logic directly
-   against the same tables (kept separate rather than reused, since the
-   `cmd_*` versions read args/print to stdout and these read prompts/return
-   a status string instead). `_prompt` does its own character-by-character
-   input loop rather than `curses.getstr()` — `getstr()` never terminates
-   on Enter if nothing has been typed yet, which hangs forever on an
-   empty/optional field (e.g. skipping the ticket prompt); don't switch it
-   back to `getstr()`. `_safe_addstr` guards every `addstr` call against
-   writing past the terminal's edge (curses raises `curses.error` if you
-   do), which is the main source of crashes when extending this view. The
-   footer (`DASHBOARD_FOOTER`) is the single source of truth for the
-   keybinding list shown on screen — update it whenever a key is added or
-   changed so the UI never drifts from what's actually wired up.
+   `_dashboard_start`/`_dashboard_stop`/`_dashboard_log`/`_dashboard_log_past`/
+   `_dashboard_delete_entry`/`_dashboard_delete_range`, `_prompt`,
+   `_mode_range`, `_safe_addstr`) — a full-screen `curses`-based live view
+   (stdlib only, still zero dependencies) that can also log and delete work
+   interactively. `_dashboard_main` owns the event loop (poll DB, redraw,
+   read a key, dispatch, repeat) and tracks the current view `mode`
+   (`"today"`/`"week"`/`"month"`); `_mode_range(mode)` is the single place
+   that turns a mode into a `(start, end)` date range (via `week_bounds`/
+   `month_bounds`), used by both `_dashboard_draw` and `_dashboard_delete_range`
+   so they never disagree on what's "currently displayed". `_dashboard_draw`
+   groups `_fetch_entries` rows by date and renders one subheader + subtotal
+   per day (so week/month views break out by day, not just one flat table)
+   rather than re-querying differently than the plain-text commands do.
+   `_dashboard_start`/`_stop`/`_log` mirror `cmd_start`/`cmd_stop`/`cmd_add`'s
+   DB logic directly against the same tables (kept separate rather than
+   reused, since the `cmd_*` versions read args/print to stdout and these
+   read prompts/return a status string instead). `_dashboard_log(date)` is
+   shared by the `a` (today) and `p` (past day, via `_dashboard_log_past`
+   prompting a `parse_day_month` date) keys, and — like `cmd_add` — treats a
+   blank "from" prompt as "continue from the last entry's end time on that
+   date" (see `_last_entry_end`), not just a required field. `_prompt` does
+   its own character-by-character input loop rather than `curses.getstr()`
+   — `getstr()` never terminates on Enter if nothing has been typed yet,
+   which hangs forever on an empty/optional field (e.g. skipping the ticket
+   prompt); don't switch it back to `getstr()`. `_dashboard_delete_range`
+   requires typing the literal word `yes` (via `_prompt`, not a single
+   keypress) before deleting every entry in the current view — that's
+   intentional friction for a bulk-destructive action; don't reduce it to a
+   single `y`/`n` keypress. `_safe_addstr` guards every `addstr` call
+   against writing past the terminal's edge (curses raises `curses.error`
+   if you do), which is the main source of crashes when extending this
+   view. The footer (`DASHBOARD_FOOTER_LINES`, two rows since the key list
+   no longer fits on one) is the single source of truth for the keybinding
+   list shown on screen — update it whenever a key is added or changed so
+   the UI never drifts from what's actually wired up.
 
 `build_parser()` wires up argparse subcommands and maps each to its
 `cmd_*` function via `set_defaults(func=...)`; `main()` just parses args
@@ -94,6 +112,9 @@ Key invariants to preserve when editing:
   `duration_minutes` as an integer derived from them; when adding `edit`
   logic, keep these three fields consistent (see how `cmd_edit` recomputes
   `duration`/`to_t` depending on whether `--to` or `--duration` was given).
+- `-f/--from` on `add` (CLI and dashboard `a`/`p`) is optional: omitting it
+  means "continue from `_last_entry_end(conn, date)`", not "start of day" —
+  don't default it to midnight or `now()`.
 - `jira` and `list` both filter through `_fetch_entries` /
   `resolve_range` — extend those rather than duplicating range/ticket
   filtering logic in a new command.

@@ -152,6 +152,35 @@ def week_bounds(anchor=None):
     return monday, sunday
 
 
+def month_bounds(anchor=None):
+    anchor = anchor or dt.date.today()
+    start = anchor.replace(day=1)
+    if start.month == 12:
+        next_month = start.replace(year=start.year + 1, month=1)
+    else:
+        next_month = start.replace(month=start.month + 1)
+    return start, next_month - dt.timedelta(days=1)
+
+
+def parse_day_month(s):
+    """Parse a day/month string like '13/07', '13-07', or '13.07' (no year).
+    Assumes the current year, rolling back one year if that would be in
+    the future (since this is meant for logging past days)."""
+    s = s.strip()
+    m = re.match(r'^(\d{1,2})[/\-.](\d{1,2})$', s)
+    if not m:
+        raise SystemExit(f"error: invalid date '{s}', expected day/month like 13/07")
+    day, month = int(m.group(1)), int(m.group(2))
+    today = dt.date.today()
+    try:
+        d = dt.date(today.year, month, day)
+    except ValueError:
+        raise SystemExit(f"error: invalid date '{s}'")
+    if d > today:
+        d = d.replace(year=d.year - 1)
+    return d
+
+
 # --------------------------------------------------------------------------
 # Shared filtering
 # --------------------------------------------------------------------------
@@ -276,9 +305,26 @@ def cmd_status(args):
         print(f"  mr       {mr}")
 
 
+def _last_entry_end(conn, date):
+    """The end_time of the latest-ending entry on `date`, or None if there isn't one."""
+    row = conn.execute(
+        "SELECT end_time FROM entries WHERE date = ? ORDER BY end_time DESC LIMIT 1",
+        (date.isoformat(),),
+    ).fetchone()
+    return dt.time.fromisoformat(row[0]) if row else None
+
+
 def cmd_add(args):
     date = parse_date(args.date)
-    from_t = parse_clock(args.from_)
+    conn = get_conn()
+
+    if args.from_:
+        from_t = parse_clock(args.from_)
+    else:
+        from_t = _last_entry_end(conn, date)
+        if from_t is None:
+            raise SystemExit(f"error: no previous entry on {date.isoformat()} to continue from; "
+                              f"provide -f/--from")
 
     if args.duration:
         duration = parse_duration(args.duration)
@@ -294,7 +340,6 @@ def cmd_add(args):
     else:
         raise SystemExit("error: provide either --duration or --to")
 
-    conn = get_conn()
     conn.execute(
         "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -459,7 +504,19 @@ def cmd_dashboard(args):
         pass
 
 
-DASHBOARD_FOOTER = " [s] start timer   [x] stop timer   [a] log past entry   [t] today   [w] week   [q] quit "
+DASHBOARD_FOOTER_LINES = [
+    " [s] start  [x] stop  [a] log today  [p] log past day  [d] delete entry  [D] delete range ",
+    " [t] today  [w] week  [m] month  [q] quit ",
+]
+
+
+def _mode_range(mode):
+    if mode == "week":
+        return week_bounds()
+    if mode == "month":
+        return month_bounds()
+    d = dt.date.today()
+    return d, d
 
 
 def _dashboard_main(stdscr):
@@ -496,12 +553,20 @@ def _dashboard_main(stdscr):
                 mode = "today"
             elif ch in (ord('w'), ord('W')):
                 mode = "week"
+            elif ch in (ord('m'), ord('M')):
+                mode = "month"
             elif ch in (ord('s'), ord('S')):
                 message, message_attr = _dashboard_start(stdscr, conn, pair)
             elif ch in (ord('x'), ord('X')):
                 message, message_attr = _dashboard_stop(stdscr, conn, pair)
-            elif ch in (ord('a'), ord('A')):
-                message, message_attr = _dashboard_add(stdscr, conn, pair)
+            elif ch == ord('a'):
+                message, message_attr = _dashboard_log(stdscr, conn, pair, dt.date.today())
+            elif ch == ord('p'):
+                message, message_attr = _dashboard_log_past(stdscr, conn, pair)
+            elif ch == ord('d'):
+                message, message_attr = _dashboard_delete_entry(stdscr, conn, pair)
+            elif ch == ord('D'):
+                message, message_attr = _dashboard_delete_range(stdscr, conn, pair, mode)
         finally:
             conn.close()
 
@@ -527,7 +592,7 @@ def _prompt(stdscr, label):
     import curses
 
     h, w = stdscr.getmaxyx()
-    y = h - 2
+    y = h - 3
     max_len = max(0, w - len(label) - 2)
 
     curses.curs_set(1)
@@ -607,38 +672,41 @@ def _dashboard_stop(stdscr, conn, pair):
             + (f" [{ticket}]" if ticket else " (no ticket set)")), pair(1)
 
 
-def _dashboard_add(stdscr, conn, pair):
+def _dashboard_log(stdscr, conn, pair, date):
+    """Prompt for and insert a past entry against `date`."""
     description = _prompt(stdscr, "Description: ")
     if not description:
-        return "Add cancelled (no description).", pair(4)
+        return "Log cancelled (no description).", pair(4)
 
-    from_s = _prompt(stdscr, "From, e.g. 09:00 (today): ")
-    if not from_s:
-        return "Add cancelled (no start time).", pair(4)
-    try:
-        from_t = parse_clock(from_s)
-    except SystemExit as e:
-        return str(e), pair(4)
+    from_s = _prompt(stdscr, f"From, e.g. 09:00 (blank = continue from last entry on {date.isoformat()}): ")
+    if from_s:
+        try:
+            from_t = parse_clock(from_s)
+        except SystemExit as e:
+            return str(e), pair(4)
+    else:
+        from_t = _last_entry_end(conn, date)
+        if from_t is None:
+            return f"error: no previous entry on {date.isoformat()} to continue from; enter a start time.", pair(4)
 
-    today = dt.date.today()
     dur_s = _prompt(stdscr, "Duration, e.g. 1h30m (blank = enter end time instead): ")
     if dur_s:
         try:
             duration = parse_duration(dur_s)
         except SystemExit as e:
             return str(e), pair(4)
-        end_dt = dt.datetime.combine(today, from_t) + dt.timedelta(minutes=duration)
+        end_dt = dt.datetime.combine(date, from_t) + dt.timedelta(minutes=duration)
         to_t = end_dt.time()
     else:
         to_s = _prompt(stdscr, "To, e.g. 10:30: ")
         if not to_s:
-            return "Add cancelled (no end time or duration).", pair(4)
+            return "Log cancelled (no end time or duration).", pair(4)
         try:
             to_t = parse_clock(to_s)
         except SystemExit as e:
             return str(e), pair(4)
-        start_dt = dt.datetime.combine(today, from_t)
-        end_dt = dt.datetime.combine(today, to_t)
+        start_dt = dt.datetime.combine(date, from_t)
+        end_dt = dt.datetime.combine(date, to_t)
         if end_dt <= start_dt:
             end_dt += dt.timedelta(days=1)
         duration = round((end_dt - start_dt).total_seconds() / 60)
@@ -648,13 +716,59 @@ def _dashboard_add(stdscr, conn, pair):
     conn.execute(
         "INSERT INTO entries (date, start_time, end_time, duration_minutes, description, ticket, mr, created_at) "
         "VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
-        (today.isoformat(), format_time(from_t), format_time(to_t), duration,
+        (date.isoformat(), format_time(from_t), format_time(to_t), duration,
          description, ticket, dt.datetime.now().isoformat()),
     )
     conn.commit()
     return (f'Logged "{description}" - {format_duration(duration)} '
-            f"({format_time(from_t)}-{format_time(to_t)})"
+            f"({format_time(from_t)}-{format_time(to_t)}, {date.isoformat()})"
             + (f" [{ticket}]" if ticket else "")), pair(1)
+
+
+def _dashboard_log_past(stdscr, conn, pair):
+    date_s = _prompt(stdscr, "Date to log, day/month e.g. 13/07: ")
+    if not date_s:
+        return "Log cancelled (no date).", pair(4)
+    try:
+        date = parse_day_month(date_s)
+    except SystemExit as e:
+        return str(e), pair(4)
+    return _dashboard_log(stdscr, conn, pair, date)
+
+
+def _dashboard_delete_entry(stdscr, conn, pair):
+    id_s = _prompt(stdscr, "Delete entry ID: ")
+    if not id_s:
+        return "Delete cancelled.", pair(4)
+    try:
+        id_ = int(id_s)
+    except ValueError:
+        return f"error: '{id_s}' is not a valid entry id.", pair(4)
+    cur = conn.execute("DELETE FROM entries WHERE id = ?", (id_,))
+    conn.commit()
+    if cur.rowcount == 0:
+        return f"No entry with id {id_}.", pair(4)
+    return f"Deleted entry {id_}.", pair(1)
+
+
+def _dashboard_delete_range(stdscr, conn, pair, mode):
+    start, end = _mode_range(mode)
+    label = f"{start}" if start == end else f"{start} .. {end}"
+    count = conn.execute(
+        "SELECT COUNT(*) FROM entries WHERE date >= ? AND date <= ?",
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()[0]
+    if count == 0:
+        return f"No entries to delete for {label}.", pair(4)
+
+    noun = "entry" if count == 1 else "entries"
+    confirm = _prompt(stdscr, f"Type 'yes' to delete {count} {noun} for {label} ({mode}): ")
+    if confirm.strip().lower() != "yes":
+        return "Delete cancelled.", pair(4)
+
+    conn.execute("DELETE FROM entries WHERE date >= ? AND date <= ?", (start.isoformat(), end.isoformat()))
+    conn.commit()
+    return f"Deleted {count} {noun} for {label}.", pair(1)
 
 
 def _dashboard_draw(stdscr, conn, mode, pair, message, message_attr):
@@ -685,40 +799,57 @@ def _dashboard_draw(stdscr, conn, mode, pair, message, message_attr):
         y += 1
     y += 1
 
-    if mode == "today":
-        start = end = dt.date.today()
-    else:
-        start, end = week_bounds()
+    start, end = _mode_range(mode)
     label = f"{start}" if start == end else f"{start} .. {end}"
     _safe_addstr(stdscr, y, 0, f"Entries ({mode}): {label}", pair(3) | curses.A_BOLD)
     y += 1
 
     rows = _fetch_entries(conn, start, end)
-    header = f"{'TIME':11}  {'DUR':>7}  {'TICKET':10}  DESCRIPTION"
+    header = f"{'ID':>4}  {'TIME':11}  {'DUR':>7}  {'TICKET':10}  DESCRIPTION"
     _safe_addstr(stdscr, y, 0, header, curses.A_UNDERLINE)
     y += 1
 
-    total = 0
+    content_limit = h - 4  # leaves room for the message row and two footer rows
+
+    day_order = []
+    day_groups = {}
     for id_, date_s, start_s, end_s, dur, desc, ticket, mr in rows:
-        if y >= h - 3:
+        if date_s not in day_groups:
+            day_groups[date_s] = []
+            day_order.append(date_s)
+        day_groups[date_s].append((id_, start_s, end_s, dur, desc, ticket, mr))
+
+    grand_total = 0
+    for date_s in day_order:
+        if y >= content_limit:
             break
-        total += dur
-        ticket_disp = ticket or "-"
-        line = f"{start_s}-{end_s}  {format_duration(dur):>7}  {ticket_disp:10}  {desc}"
-        attr = pair(4) if not ticket else 0
-        _safe_addstr(stdscr, y, 0, line, attr)
+        day_rows = day_groups[date_s]
+        day_total = sum(r[3] for r in day_rows)
+        grand_total += day_total
+        weekday = dt.date.fromisoformat(date_s).strftime("%a")
+        _safe_addstr(stdscr, y, 0, f"{weekday} {date_s}  (total {format_duration(day_total)})", pair(3))
+        y += 1
+        for id_, start_s, end_s, dur, desc, ticket, mr in day_rows:
+            if y >= content_limit:
+                break
+            ticket_disp = ticket or "-"
+            line = f"{id_:>4}  {start_s}-{end_s}  {format_duration(dur):>7}  {ticket_disp:10}  {desc}"
+            attr = pair(4) if not ticket else 0
+            _safe_addstr(stdscr, y, 0, line, attr)
+            y += 1
         y += 1
 
     if rows:
-        y += 1
-        _safe_addstr(stdscr, y, 0, f"Total: {format_duration(total)} across {len(rows)} entries", curses.A_BOLD)
-    elif y < h - 2:
+        _safe_addstr(stdscr, min(y, content_limit), 0,
+                      f"Total: {format_duration(grand_total)} across {len(rows)} entries", curses.A_BOLD)
+    elif y < content_limit:
         _safe_addstr(stdscr, y, 0, "No entries.", curses.A_DIM)
 
     if message:
-        _safe_addstr(stdscr, h - 2, 0, message, message_attr)
+        _safe_addstr(stdscr, h - 3, 0, message, message_attr)
 
-    _safe_addstr(stdscr, h - 1, 0, DASHBOARD_FOOTER.center(w), pair(5))
+    _safe_addstr(stdscr, h - 2, 0, DASHBOARD_FOOTER_LINES[0].center(w), pair(5))
+    _safe_addstr(stdscr, h - 1, 0, DASHBOARD_FOOTER_LINES[1].center(w), pair(5))
     stdscr.refresh()
 
 
@@ -753,7 +884,9 @@ def build_parser():
 
     s = sub.add_parser("add", help="log a session after the fact")
     s.add_argument("description")
-    s.add_argument("-f", "--from", dest="from_", required=True, help="start time, e.g. 09:00")
+    s.add_argument("-f", "--from", dest="from_",
+                    help="start time, e.g. 09:00; if omitted, continues from the end of "
+                         "the last entry logged on that day")
     g = s.add_mutually_exclusive_group(required=True)
     g.add_argument("-t", "--to", help="end time, e.g. 10:30")
     g.add_argument("-d", "--duration", help="duration, e.g. 1h30m")
@@ -790,7 +923,11 @@ def build_parser():
     s.add_argument("--format", choices=["text", "csv"], default="text")
     s.set_defaults(func=cmd_jira)
 
-    s = sub.add_parser("dashboard", help="interactive live view of the running timer and today's/week's entries")
+    s = sub.add_parser(
+        "dashboard",
+        help="interactive live view of the timer and today's/week's/month's entries; "
+             "also lets you start/stop timers, log, and delete entries",
+    )
     s.set_defaults(func=cmd_dashboard)
 
     return p
